@@ -1,36 +1,56 @@
 """Tests for s3_storage_backend module."""
 
-from unittest.mock import MagicMock, patch
-
-from pytest import MonkeyPatch
+import pytest
 
 from backend.s3_storage_backend import S3StorageBackend
 from credentials.s3_credentials import S3Credentials
 from utils.utils_for_unit_tests import compare
 
 
-class TestS3StorageBackend:
-    """Test cases for S3StorageBackend class."""
+@pytest.fixture
+def credentials(monkeypatch: pytest.MonkeyPatch) -> S3Credentials:
+    """Provide S3 connection config with small, non-default pool and retry values.
 
-    def test_init_valid_builds_client_from_credentials(
-        self, monkeypatch: MonkeyPatch
-    ) -> None:
-        """Test S3StorageBackend builds a boto3 S3 client from the given credentials."""
-        monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-west-3")
-        with patch("backend.s3_storage_backend.boto3") as mock_boto3:
-            mock_client = MagicMock()
-            mock_boto3.client.return_value = mock_client
+    Replaces: nothing (sets AWS_DEFAULT_REGION through monkeypatch).
+    Kind: data.
+    Behaviour: region eu-west-3, no endpoint, pool 5, retries 2.
+    Not exercised: boto3 default credential chain.
+    Scope: function (environment is restored after each test).
+    """
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-west-3")
+    return S3Credentials(max_pool_connections=5, retry_max_attempts=2)
 
-            credentials = S3Credentials(
-                max_pool_connections=5,
-                retry_max_attempts=2,
-            )
 
-            backend = S3StorageBackend(credentials)
+def test_s3storagebackend_valid_builds_config_from_pool_and_retry_settings(
+    mock_s3_boto3_client, mock_s3_config, credentials
+) -> None:
+    """Test the botocore Config receives the pool size and retry settings."""
+    S3StorageBackend(credentials)
 
-            mock_boto3.client.assert_called_once()
-            args, kwargs = mock_boto3.client.call_args
-            assert compare("eq", args[0], "s3")
-            assert compare("eq", kwargs["region_name"], "eu-west-3")
-            assert kwargs["endpoint_url"] is None
-            assert compare("eq", backend.get_client(), mock_client)
+    mock_s3_config.assert_called_once_with(
+        max_pool_connections=5,
+        retries={"mode": "standard", "max_attempts": 2},
+    )
+
+
+def test_s3storagebackend_valid_builds_client_with_region_endpoint_and_config(
+    mock_s3_boto3_client, mock_s3_config, credentials
+) -> None:
+    """Test the boto3 client receives the service, region, endpoint and Config."""
+    S3StorageBackend(credentials)
+
+    mock_s3_boto3_client.assert_called_once_with(
+        "s3",
+        region_name="eu-west-3",
+        endpoint_url=None,
+        config=mock_s3_config.return_value,
+    )
+
+
+def test_get_client_valid_returns_built_client(
+    mock_s3_boto3_client, mock_s3_config, credentials
+) -> None:
+    """Test get_client returns the boto3 client built at construction."""
+    backend = S3StorageBackend(credentials)
+
+    assert compare("is", backend.get_client(), mock_s3_boto3_client.return_value)
