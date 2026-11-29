@@ -1,81 +1,87 @@
 """Tests for installer_support.kbot_commands."""
 
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from typing import Any
 
 import pytest
 
-from installer_support.kbot_commands import run_kbot_command, run_kbot_load, run_workarea_script
+from installer_support.kbot_commands import (
+    run_kbot_command,
+    run_kbot_load,
+    run_workarea_script,
+    validate_license,
+)
+from pytest_mock import MockerFixture
 
 
-class TestRunWorkareaScript:
-    """Tests for run_workarea_script."""
+def test_runworkareascript_valid_invokes_bin_script_with_args(tmp_path: Path, mock_kbot_commands_run: Any) -> None:
+    run_workarea_script(tmp_path, "dump_db.sh", "-f", "/tmp/x.sql")
 
-    def test_runworkareascript_valid_invokes_bin_script_with_args(self, tmp_path: Path) -> None:
-        with patch(
-            "installer_support.kbot_commands.subprocess.run",
-            return_value=MagicMock(returncode=0),
-        ) as mock_run:
-            run_workarea_script(tmp_path, "dump_db.sh", "-f", "/tmp/x.sql")
-
-        mock_run.assert_called_once_with([str(tmp_path / "bin" / "dump_db.sh"), "-f", "/tmp/x.sql"], check=False)
-
-    def test_runworkareascript_invalid_raises_with_exit_code(self, tmp_path: Path) -> None:
-        with (
-            patch(
-                "installer_support.kbot_commands.subprocess.run",
-                return_value=MagicMock(returncode=2),
-            ),
-            pytest.raises(RuntimeError, match=r"upgrade_db\.sh' failed \(exit 2\)"),
-        ):
-            run_workarea_script(tmp_path, "upgrade_db.sh")
+    mock_kbot_commands_run.assert_called_once_with([str(tmp_path / "bin" / "dump_db.sh"), "-f", "/tmp/x.sql"], check=False)
 
 
-class TestRunKbotCommand:
-    """Tests for run_kbot_command."""
+@pytest.mark.parametrize("returncode", [1, 2])
+def test_runworkareascript_invalid_raises_with_exit_code(
+    tmp_path: Path, mock_kbot_commands_run: Any, make_completed_process: Any, returncode: int
+) -> None:
+    mock_kbot_commands_run.return_value = make_completed_process(returncode)
 
-    def test_runkbotcommand_valid_invokes_kbot_sh_with_the_given_subcommand(self, tmp_path: Path) -> None:
-        with patch(
-            "installer_support.kbot_commands.subprocess.run",
-            return_value=MagicMock(returncode=0),
-        ) as mock_run:
-            run_kbot_command(tmp_path, "load")
-
-        mock_run.assert_called_once_with([str(tmp_path / "bin" / "kbot.sh"), "load"], check=False)
-
-    def test_runkbotcommand_invalid_raises_when_command_fails(self, tmp_path: Path) -> None:
-        with (
-            patch(
-                "installer_support.kbot_commands.subprocess.run",
-                return_value=MagicMock(returncode=1),
-            ),
-            pytest.raises(RuntimeError, match="learn"),
-        ):
-            run_kbot_command(tmp_path, "learn")
+    with pytest.raises(RuntimeError, match=rf"upgrade_db\.sh' failed \(exit {returncode}\)"):
+        run_workarea_script(tmp_path, "upgrade_db.sh")
 
 
-class TestRunKbotLoad:
-    """Tests for run_kbot_load."""
+def test_runkbotcommand_valid_runs_kbot_sh_with_the_subcommand(tmp_path: Path, mocker: MockerFixture) -> None:
+    mock_script = mocker.patch("installer_support.kbot_commands.run_workarea_script", autospec=True)
 
-    def test_runkbotload_valid_forwards_options_to_core_sh_load(self, tmp_path: Path) -> None:
-        """'core.sh load' is used: unlike 'kbot.sh load', it forwards the options to Load.py."""
-        with patch(
-            "installer_support.kbot_commands.subprocess.run",
-            return_value=MagicMock(returncode=0),
-        ) as mock_run:
-            run_kbot_load(tmp_path, "--profiles", "--products", "jira")
+    run_kbot_command(tmp_path, "load")
 
-        mock_run.assert_called_once_with(
-            [str(tmp_path / "bin" / "core.sh"), "load", "--profiles", "--products", "jira"], check=False
-        )
+    mock_script.assert_called_once_with(tmp_path, "kbot.sh", "load")
 
-    def test_runkbotload_invalid_raises_when_command_fails(self, tmp_path: Path) -> None:
-        """A non-zero exit status is reported as an error."""
-        with (
-            patch(
-                "installer_support.kbot_commands.subprocess.run",
-                return_value=MagicMock(returncode=1),
-            ),
-            pytest.raises(RuntimeError, match="load --profiles"),
-        ):
-            run_kbot_load(tmp_path, "--profiles")
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        pytest.param((), id="no-options"),
+        pytest.param(("--profiles", "--products", "jira"), id="forwarded-options"),
+    ],
+)
+def test_runkbotload_valid_runs_core_sh_load_with_options(
+    tmp_path: Path, mocker: MockerFixture, options: tuple[str, ...]
+) -> None:
+    mock_script = mocker.patch("installer_support.kbot_commands.run_workarea_script", autospec=True)
+
+    run_kbot_load(tmp_path, *options)
+
+    mock_script.assert_called_once_with(tmp_path, "core.sh", "load", *options)
+
+
+def test_validatelicense_valid_runs_the_license_checker(tmp_path: Path, mock_kbot_commands_run: Any) -> None:
+    validate_license(tmp_path)
+
+    mock_kbot_commands_run.assert_called_once_with(
+        [str(tmp_path / "bin" / "python.sh"), "-m", "utils.License", str(tmp_path / "var" / "license.key")],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
+@pytest.mark.parametrize(
+    "stdout, stderr, detail",
+    [
+        pytest.param("ERROR : LICENSE is expired.\n", "", "LICENSE is expired", id="stdout"),
+        pytest.param("", "boom\n", "boom", id="stderr"),
+    ],
+)
+def test_validatelicense_invalid_raises_with_checker_output(
+    tmp_path: Path,
+    mock_kbot_commands_run: Any,
+    make_completed_process: Any,
+    stdout: str,
+    stderr: str,
+    detail: str,
+) -> None:
+    mock_kbot_commands_run.return_value = make_completed_process(1, stdout, stderr)
+
+    with pytest.raises(RuntimeError, match=rf"var/license\.key.*{detail}"):
+        validate_license(tmp_path)
