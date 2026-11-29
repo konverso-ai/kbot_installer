@@ -4,8 +4,8 @@ import re
 
 import pytest
 
-from cli.tests.bdd.steps_common import *  # noqa: F403
-from cli.tests.bdd.environment import env  # noqa: F401
+from cli.tests.integration.bdd.environment import env  # noqa: F401
+from cli.tests.integration.bdd.steps_common import *  # noqa: F403
 
 # Traceability tags of the PO sheets: they carry no pytest behaviour.
 _TRACE_TAG = re.compile(r"^(AC-|BR-|since-|until-)")

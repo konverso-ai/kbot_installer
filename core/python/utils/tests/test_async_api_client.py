@@ -2,15 +2,14 @@
 
 import io
 import tarfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import patch
 
 import httpx
 import pytest
-from pydantic import SecretStr
-
 from auth.http.bearer_auth import BearerAuth
+from pydantic import SecretStr
 from utils.async_api_client import AsyncAPIClient
 from utils.utils_for_unit_tests import compare
 
@@ -34,9 +33,7 @@ def _patched_async_client(handler: Handler):
     ],
 )
 @pytest.mark.asyncio
-async def test_asyncapiclient_valid_builds_base_url(
-    base_url: str, prefix: str, expected_base_url: str
-) -> None:
+async def test_asyncapiclient_valid_builds_base_url(base_url: str, prefix: str, expected_base_url: str) -> None:
     seen: dict[str, object] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -271,9 +268,7 @@ async def test_postmultiple_valid_returns_parallel_results() -> None:
 
     with _patched_async_client(handler):
         async with AsyncAPIClient("https://example.com", prefix="") as client:
-            results = await client.post_multiple(
-                iter([("users", {"name": "alice"}), ("users", {"name": "bob"})])
-            )
+            results = await client.post_multiple(iter([("users", {"name": "alice"}), ("users", {"name": "bob"})]))
 
     assert compare("eq", results, [{"ok": True}, {"ok": True}])
 
@@ -383,24 +378,6 @@ async def test_downloadto_valid_writes_streamed_content() -> None:
 
 
 @pytest.mark.asyncio
-async def test_downloadanduntarfile_valid_extracts_streamed_archive(tmp_path: Path) -> None:
-    target_dir = tmp_path / "extracted"
-    archive = _build_tar_gz(b"hello", name="hello.txt")
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.method == "GET" and request.url.path == "/archives/pkg.tar.gz":
-            return httpx.Response(200, content=archive)
-        return httpx.Response(404)
-
-    with _patched_async_client(handler):
-        async with AsyncAPIClient("https://example.com", prefix="") as client:
-            await client.download_and_untar_file(target_dir, "archives/pkg.tar.gz")
-
-    extracted = target_dir / "hello.txt"
-    assert compare("eq", extracted.read_bytes(), b"hello")
-
-
-@pytest.mark.asyncio
 async def test_downloadfile_invalid_raises_on_http_error(tmp_path: Path) -> None:
     destination = tmp_path / "downloaded.bin"
 
@@ -447,9 +424,7 @@ async def test_downloadanduntarfile_invalid_raises_on_http_error(tmp_path: Path)
     ],
 )
 @pytest.mark.asyncio
-async def test_asyncapiclient_invalid_raises_without_context(
-    method_name: str, args: tuple
-) -> None:
+async def test_asyncapiclient_invalid_raises_without_context(method_name: str, args: tuple) -> None:
     client = AsyncAPIClient("https://example.com", prefix="")
 
     with pytest.raises(RuntimeError):

@@ -4,9 +4,9 @@ from datetime import datetime
 
 from pytest_bdd import given, scenarios, then
 
-from cli.tests.bdd.fakes import FakeDatabase
-from cli.tests.bdd.steps_common import find_database, step
-from cli.tests.bdd.environment import Environment
+from cli.tests.integration.bdd.environment import Environment
+from cli.tests.integration.bdd.fakes import FakeDatabase
+from cli.tests.integration.bdd.steps_common import find_database, step
 
 scenarios("features/KBOT-INST-07.feature")
 
@@ -14,7 +14,11 @@ scenarios("features/KBOT-INST-07.feature")
 # Given
 
 
-@given(step('the internal database of "{directory}" holds the database "{db}" owned by "{user}" with the password "{password}"'))
+@given(
+    step(
+        'the internal database of "{directory}" holds the database "{db}" owned by "{user}" with the password "{password}"'
+    )
+)
 def internal_database(env: Environment, directory: str, db: str, user: str, password: str) -> None:
     """Create a login role and a database it owns in the internal cluster of a workarea."""
     server = env.db.cluster(env.path(directory) / "var" / "db").server

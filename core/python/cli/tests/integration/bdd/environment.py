@@ -19,7 +19,7 @@ from dulwich import porcelain
 
 import cli.__main__
 from cli import commands
-from cli.tests.bdd.fakes import FakeDb, FakeGitRemotes, FakeProcesses, FakeStorage
+from cli.tests.integration.bdd.fakes import FakeDb, FakeGitRemotes, FakeProcesses, FakeStorage
 
 # Console scripts of pyproject.toml [project.scripts]; kbot-installer goes through main() for its error handling.
 CONSOLE_SCRIPTS: dict[str, Callable[[], object]] = {

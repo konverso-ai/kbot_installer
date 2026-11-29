@@ -5,8 +5,8 @@ from pathlib import Path
 from pytest_bdd import given, scenarios, then
 
 from cli import commands
-from cli.tests.bdd.steps_common import step
-from cli.tests.bdd.environment import Environment
+from cli.tests.integration.bdd.environment import Environment
+from cli.tests.integration.bdd.steps_common import step
 
 scenarios("features/KBOT-INST-01.feature")
 

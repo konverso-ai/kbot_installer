@@ -5,14 +5,14 @@ import re
 import string
 
 import pytest
+from database.base import DbSettings
+from database.utils import SAFE_ENCRYPT_SALT_SIZE, safe_encrypt
 from pytest_bdd import given, scenarios, then
 
 from cli import commands
-from cli.tests.bdd.fakes import FakeDatabase
-from cli.tests.bdd.steps_common import find_database, names, step
-from cli.tests.bdd.environment import Environment
-from database.base import DbSettings
-from database.utils import SAFE_ENCRYPT_SALT_SIZE, safe_encrypt
+from cli.tests.integration.bdd.environment import Environment
+from cli.tests.integration.bdd.fakes import FakeDatabase
+from cli.tests.integration.bdd.steps_common import find_database, names, step
 
 scenarios("features/KBOT-INST-06.feature")
 

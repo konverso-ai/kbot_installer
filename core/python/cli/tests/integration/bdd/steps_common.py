@@ -15,8 +15,8 @@ from dulwich import porcelain
 from dulwich.repo import Repo
 from pytest_bdd import given, parsers, then, when
 
-from cli.tests.bdd.fakes import FakeDatabase, FakeServer, parse_remote, product_json, product_xml
-from cli.tests.bdd.environment import Environment
+from cli.tests.integration.bdd.fakes import FakeDatabase, FakeServer, parse_remote, product_json, product_xml
+from cli.tests.integration.bdd.environment import Environment
 from database.utils import safe_encrypt
 from git.versioner.dulwich_versioner import DulwichVersioner
 from utils.bundle import Bundle

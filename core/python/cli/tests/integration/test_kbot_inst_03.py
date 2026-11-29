@@ -8,14 +8,21 @@ from pathlib import Path
 from dulwich import porcelain
 from dulwich.repo import Repo
 from pytest_bdd import given, parsers, scenarios, then
-
-from cli.tests.bdd.fakes import product_json, product_xml
-from cli.tests.bdd.steps_common import names, remote_head, remote_of, step, table_rows, write_product
-from cli.tests.bdd.environment import Environment
 from utils.bundle import Bundle
 from utils.product.build import Build
 from utils.product.product import Product
 from utils.version import Version
+
+from cli.tests.integration.bdd.environment import Environment
+from cli.tests.integration.bdd.fakes import product_json, product_xml
+from cli.tests.integration.bdd.steps_common import (
+    names,
+    remote_head,
+    remote_of,
+    step,
+    table_rows,
+    write_product,
+)
 
 scenarios("features/KBOT-INST-03.feature")
 
@@ -48,7 +55,9 @@ def commit_locally(path: Path, files: dict[str, str]) -> None:
 
 
 @given(
-    step('the product "{name}" in "{directory}" was downloaded from storage at commit "{commit}" without a build branch')
+    step(
+        'the product "{name}" in "{directory}" was downloaded from storage at commit "{commit}" without a build branch'
+    )
 )
 def downloaded_without_branch(env: Environment, name: str, directory: str, commit: str) -> None:
     """Write a storage download whose description.json records no build branch."""

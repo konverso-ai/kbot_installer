@@ -5,8 +5,13 @@ import shutil
 
 from pytest_bdd import scenarios, then
 
-from cli.tests.bdd.steps_common import find_database, printed_after, step, table_rows
-from cli.tests.bdd.environment import Environment
+from cli.tests.integration.bdd.environment import Environment
+from cli.tests.integration.bdd.steps_common import (
+    find_database,
+    printed_after,
+    step,
+    table_rows,
+)
 
 scenarios("features/KBOT-INST-02.feature")
 

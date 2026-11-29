@@ -8,12 +8,12 @@ from pathlib import Path
 
 import pytest
 from dulwich import porcelain
+from git.versioner.dulwich_versioner import DulwichVersioner
 from pytest_bdd import given, scenarios, then
 
-from cli.tests.bdd.fakes import product_xml
-from cli.tests.bdd.steps_common import names, step
-from cli.tests.bdd.environment import Environment
-from git.versioner.dulwich_versioner import DulwichVersioner
+from cli.tests.integration.bdd.environment import Environment
+from cli.tests.integration.bdd.fakes import product_xml
+from cli.tests.integration.bdd.steps_common import names, step
 
 scenarios("features/KBOT-INST-04.feature")
 
@@ -96,12 +96,18 @@ def git_remote_branches(env: Environment, provider: str, name: str, branches: st
     env.git.serve(provider, name, {b: {"description.xml": product_xml(name)} for b in names(branches)})
 
 
-@given(step('the product "{name}" in "{directory}" is a git working copy of the git provider "{provider}" on branch "{branch}"'))
+@given(
+    step(
+        'the product "{name}" in "{directory}" is a git working copy of the git provider "{provider}" on branch "{branch}"'
+    )
+)
 def git_clone_on_branch(env: Environment, name: str, directory: str, provider: str, branch: str) -> None:
     """Clone a repository the provider already serves, then check out branch."""
     target = env.path(directory) / name
     target.parent.mkdir(parents=True, exist_ok=True)
-    porcelain.clone(str(env.git.bare_path(provider, name)), str(target), branch=branch.encode(), errstream=io.BytesIO()).close()
+    porcelain.clone(
+        str(env.git.bare_path(provider, name)), str(target), branch=branch.encode(), errstream=io.BytesIO()
+    ).close()
 
 
 @given(step('the git working copy "{path}" has the local branch "{branch}" that origin does not have'))
