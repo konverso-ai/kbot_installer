@@ -11,33 +11,6 @@ from installer_support.installer_service import InstallerService
 from utils.utils_for_unit_tests import compare
 
 
-@pytest.fixture
-def make_installer_dir(tmp_path: Path) -> Callable[..., Path]:
-    """Return a factory creating an installer directory holding product folders.
-
-    Replaces: nothing.
-    Kind: data.
-    Behaviour: ``make_installer_dir(*names, with_json=(), without_xml=())`` creates a folder per name with a
-        ``description.xml`` (and a ``description.json`` for the names in ``with_json``); names in
-        ``without_xml`` get no description; a plain file ``readme`` is always added.
-    Not exercised: the content of the description files.
-    Scope: function.
-    """
-
-    def _make(*names: str, with_json: tuple[str, ...] = (), without_xml: tuple[str, ...] = ()) -> Path:
-        for name in names:
-            folder = tmp_path / name
-            folder.mkdir()
-            if name not in without_xml:
-                (folder / "description.xml").write_text("<product/>", encoding="utf-8")
-            if name in with_json:
-                (folder / "description.json").write_text("{}", encoding="utf-8")
-        (tmp_path / "readme").write_text("not a product", encoding="utf-8")
-        return tmp_path
-
-    return _make
-
-
 def test_installerservice_valid_stores_installer_dir_as_path(mock_installation_table_cls: Any) -> None:
     assert compare("eq", InstallerService("/some/dir").installer_dir, Path("/some/dir"))
 

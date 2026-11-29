@@ -437,23 +437,6 @@ def test_cleanuporphanedsymlinks_valid_ignores_a_symlink_that_cannot_be_removed(
 
 
 # --- symlink_tree_parallel ---
-@pytest.fixture
-def make_source_tree(tmp_path: Path) -> Path:
-    """Provide a source tree with ``a.py``, ``b.txt`` and ``sub/c.py`` and an empty destination path.
-
-    Replaces: nothing.
-    Kind: data.
-    Behaviour: returns the source directory; the destination is ``tmp_path / "dest"`` (not created).
-    Not exercised: symlinks inside the source tree.
-    Scope: function.
-    """
-    src = tmp_path / "src"
-    (src / "sub").mkdir(parents=True)
-    for name in ("a.py", "b.txt", "sub/c.py"):
-        (src / name).write_text(name, encoding="utf-8")
-    return src
-
-
 @pytest.mark.parametrize(
     "pattern, expected",
     [

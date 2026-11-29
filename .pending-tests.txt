@@ -59,8 +59,6 @@ core/python/service/nexus_file.py
 core/python/service/nexus_files.py
 core/python/service/nexus_service.py
 core/python/service/tests/integration/test_nexus_download_and_extract.py
-core/python/upgradable/errors.py
-core/python/upgradable/installer_upgradable.py
 core/python/workarea/rule_action.py
 core/python/workarea/rules_config.py
 core/python/workarea/utils.py

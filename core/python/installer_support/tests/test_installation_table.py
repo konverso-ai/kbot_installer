@@ -10,39 +10,7 @@ from rich.cells import cell_len
 from installer_support.installation_table import InstallationResult, InstallationTable
 from utils.utils_for_unit_tests import compare
 
-_LONG_NAME = "qa-ev-202503.customer-site.konverso.ai"
 
-
-@pytest.fixture
-def table(mock_console_cls: Any) -> InstallationTable:
-    """Provide an ``InstallationTable`` writing to a mocked console.
-
-    Replaces: installer_support.installation_table.Console.
-    Kind: mock.
-    Behaviour: a default table (not verbose, no ``show_unchanged``) whose ``console`` is autospecced.
-    Not exercised: the terminal output of rich.
-    Scope: function.
-    """
-    return InstallationTable()
-
-
-@pytest.fixture
-def printed_lines(mock_console_cls: Any) -> list[str]:
-    """Provide the lines printed by a verbose table fed with long names and every kind of icon.
-
-    Replaces: installer_support.installation_table.Console.
-    Kind: mock.
-    Behaviour: four rows (kept, skipped, success, error) are completed after ``fit_product_names``.
-    Not exercised: the terminal output of rich.
-    Scope: function.
-    """
-    table = InstallationTable(verbose=True)
-    table.fit_product_names(["kbot", _LONG_NAME])
-    table.complete_installation("kbot", "local", "kept", details="DETAILS")
-    table.complete_installation(_LONG_NAME, "bitbucket (cached)", "skipped", details="DETAILS")
-    table.complete_installation("ithd", "storage", "success", details="DETAILS")
-    table.complete_installation("gsuite", "storage", "error", error_message="DETAILS")
-    return [c.args[0] for c in mock_console_cls.return_value.print.call_args_list]
 
 
 @pytest.mark.parametrize("attribute", ["error_message", "details"])
@@ -369,4 +337,4 @@ def test_formatline_valid_aligns_details_columns(printed_lines: list[str]) -> No
 
 
 def test_formatline_valid_widens_the_columns_for_long_names(printed_lines: list[str]) -> None:
-    assert compare("eq", printed_lines[1].startswith(f"{_LONG_NAME}  bitbucket (cached)  "), True)
+    assert compare("eq", printed_lines[1].startswith("qa-ev-202503.customer-site.konverso.ai  bitbucket (cached)  "), True)

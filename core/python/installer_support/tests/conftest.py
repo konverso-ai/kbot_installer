@@ -12,6 +12,8 @@ import httpx
 import pytest
 from pytest_mock import MockerFixture
 
+from installer_support.installation_table import InstallationTable
+
 
 # --- shared ---
 @pytest.fixture
@@ -410,3 +412,81 @@ def isolated_logging(mocker: MockerFixture) -> Any:
     logging.getLogger("azure").setLevel(azure_level)
     for handler, formatter in formatters:
         handler.setFormatter(formatter)
+
+
+@pytest.fixture
+def make_installer_dir(tmp_path: Path) -> Callable[..., Path]:
+    """Return a factory creating an installer directory holding product folders.
+
+    Replaces: nothing.
+    Kind: data.
+    Behaviour: ``make_installer_dir(*names, with_json=(), without_xml=())`` creates a folder per name with a
+        ``description.xml`` (and a ``description.json`` for the names in ``with_json``); names in
+        ``without_xml`` get no description; a plain file ``readme`` is always added.
+    Not exercised: the content of the description files.
+    Scope: function.
+    """
+
+    def _make(*names: str, with_json: tuple[str, ...] = (), without_xml: tuple[str, ...] = ()) -> Path:
+        for name in names:
+            folder = tmp_path / name
+            folder.mkdir()
+            if name not in without_xml:
+                (folder / "description.xml").write_text("<product/>", encoding="utf-8")
+            if name in with_json:
+                (folder / "description.json").write_text("{}", encoding="utf-8")
+        (tmp_path / "readme").write_text("not a product", encoding="utf-8")
+        return tmp_path
+
+    return _make
+
+
+@pytest.fixture
+def table(mock_console_cls: Any) -> InstallationTable:
+    """Provide an ``InstallationTable`` writing to a mocked console.
+
+    Replaces: installer_support.installation_table.Console.
+    Kind: mock.
+    Behaviour: a default table (not verbose, no ``show_unchanged``) whose ``console`` is autospecced.
+    Not exercised: the terminal output of rich.
+    Scope: function.
+    """
+    return InstallationTable()
+
+
+
+@pytest.fixture
+def printed_lines(mock_console_cls: Any) -> list[str]:
+    """Provide the lines printed by a verbose table fed with long names and every kind of icon.
+
+    Replaces: installer_support.installation_table.Console.
+    Kind: mock.
+    Behaviour: four rows (kept, skipped, success, error) are completed after ``fit_product_names``.
+    Not exercised: the terminal output of rich.
+    Scope: function.
+    """
+    table = InstallationTable(verbose=True)
+    long_name = "qa-ev-202503.customer-site.konverso.ai"
+    table.fit_product_names(["kbot", long_name])
+    table.complete_installation("kbot", "local", "kept", details="DETAILS")
+    table.complete_installation(long_name, "bitbucket (cached)", "skipped", details="DETAILS")
+    table.complete_installation("ithd", "storage", "success", details="DETAILS")
+    table.complete_installation("gsuite", "storage", "error", error_message="DETAILS")
+    return [c.args[0] for c in mock_console_cls.return_value.print.call_args_list]
+
+
+@pytest.fixture
+def make_source_tree(tmp_path: Path) -> Path:
+    """Provide a source tree with ``a.py``, ``b.txt`` and ``sub/c.py`` and an empty destination path.
+
+    Replaces: nothing.
+    Kind: data.
+    Behaviour: returns the source directory; the destination is ``tmp_path / "dest"`` (not created).
+    Not exercised: symlinks inside the source tree.
+    Scope: function.
+    """
+    src = tmp_path / "src"
+    (src / "sub").mkdir(parents=True)
+    for name in ("a.py", "b.txt", "sub/c.py"):
+        (src / name).write_text(name, encoding="utf-8")
+    return src
