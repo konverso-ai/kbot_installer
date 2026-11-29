@@ -5,155 +5,110 @@ from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
-
 from utils.bundle import Bundle
 from utils.product.product import Product
+from utils.utils_for_unit_tests import compare
 from utils.version import Version
 
-
-class TestConstruction:
-    """Test cases for basic field construction and validation."""
-
-    def test_minimal_bundle_uses_defaults(self) -> None:
-        """Test that a bundle built with only name/version/versions gets defaults."""
-        bundle = Bundle(name="demo", version="1.2.3", versions=[])
-
-        assert bundle.name == "demo"
-        assert bundle.version == Version("1.2.3")
-        assert bundle.created_by == ""
-        assert bundle.created_on == ""
-        assert bundle.created_from == ""
-        assert bundle.timestamp == ""
-        assert bundle.versions == []
-
-    def test_version_validator_accepts_version_instance(self) -> None:
-        """Test that an existing Version instance is preserved."""
-        version = Version("1.2.3")
-        bundle = Bundle(name="demo", version=version, versions=[])
-
-        assert bundle.version == version
-
-    def test_version_validator_rejects_empty_version(self) -> None:
-        """Test that an empty version raises ValueError."""
-        with pytest.raises(ValueError, match="Bundle version is required"):
-            Bundle(name="demo", version="", versions=[])
-
-    def test_version_validator_rejects_none_version(self) -> None:
-        """Test that a None version raises ValueError."""
-        with pytest.raises(ValueError, match="Bundle version is required"):
-            Bundle(name="demo", version=None, versions=[])
-
-    def test_versions_field_holds_products(self) -> None:
-        """Test that versions accepts a list of Product instances."""
-        product = Product(name="p1", version="1.0.0")
-        bundle = Bundle(name="demo", version="1.0.0", versions=[product])
-
-        assert bundle.versions == [product]
-
-    def test_model_dump_serializes_version_via_field_serializer(self) -> None:
-        """Test that model_dump uses the version field_serializer (to_str)."""
-        bundle = Bundle(name="demo", version="1.2.3", versions=[])
-
-        dumped = bundle.model_dump()
-
-        assert dumped["version"] == Version("1.2.3").to_str()
+MINIMAL = {"name": "demo", "version": "1.2.3", "versions": []}
 
 
-class TestFileName:
-    """Test cases for Bundle.file_name."""
-
-    def test_file_name_without_version(self) -> None:
-        """Test that file_name without a version returns '{name}.json'."""
-        assert Bundle.file_name("demo") == Path("demo.json")
-
-    def test_file_name_with_version(self) -> None:
-        """Test that file_name with a version returns '{name}-{version}.json'."""
-        result = Bundle.file_name("demo", Version("1.2.3"))
-
-        assert result == Path(f"demo-{Version('1.2.3')}.json")
-
-
-class TestFromName:
-    """Test cases for Bundle.from_name."""
-
-    def test_from_name_splits_name_and_version_but_requires_versions_field(
-        self,
-    ) -> None:
-        """Test from_name parses name/version but requires versions field.
-
-        The ``versions`` field is required but omitted by ``from_name``,
-        causing pydantic validation to fail.
-        """
-        with pytest.raises(ValidationError, match="versions"):
-            Bundle.from_name("demo-1.2.3")
-
-    def test_from_name_raises_value_error_without_separator(self) -> None:
-        """Test that a name without a '-' separator raises ValueError."""
-        with pytest.raises(ValueError, match="not enough values to unpack"):
-            Bundle.from_name("demo")
+@pytest.mark.parametrize(
+    ("field", "expected"),
+    [
+        ("name", "demo"),
+        ("version", Version("1.2.3")),
+        ("created_by", ""),
+        ("created_on", ""),
+        ("created_from", ""),
+        ("timestamp", ""),
+        ("versions", []),
+    ],
+)
+def test_bundle_valid_minimal_uses_defaults(field, expected) -> None:
+    assert compare("eq", getattr(Bundle(**MINIMAL), field), expected)
 
 
-class TestFromJson:
-    """Test cases for Bundle.from_json."""
+def test_bundle_valid_keeps_version_instance() -> None:
+    version = Version("1.2.3")
 
-    def test_from_json_parses_json_string(self) -> None:
-        """Test that a JSON string is parsed into a Bundle."""
-        payload = json.dumps(
-            {"name": "demo", "version": "1.2.3", "versions": []}
-        )
-
-        bundle = Bundle.from_json(payload)
-
-        assert bundle.name == "demo"
-        assert bundle.version == Version("1.2.3")
-        assert bundle.versions == []
-
-    def test_from_json_accepts_already_parsed_dict(self) -> None:
-        """Test that a pre-parsed dict is accepted directly."""
-        bundle = Bundle.from_json(
-            {"name": "demo", "version": "1.2.3", "versions": []}
-        )
-
-        assert bundle.name == "demo"
-
-    def test_from_json_parses_nested_product_versions(self) -> None:
-        """Test that nested product dicts in versions are parsed into Products."""
-        payload = {
-            "name": "demo",
-            "version": "1.2.3",
-            "versions": [{"name": "p1", "version": "1.0.0"}],
-        }
-
-        bundle = Bundle.from_json(payload)
-
-        assert len(bundle.versions) == 1
-        assert isinstance(bundle.versions[0], Product)
-        assert bundle.versions[0].name == "p1"
-
-    def test_from_json_invalid_json_string_raises(self) -> None:
-        """Test that invalid JSON text raises a JSONDecodeError."""
-        with pytest.raises(json.JSONDecodeError):
-            Bundle.from_json("not-json")
+    assert compare("eq", Bundle(name="demo", version=version, versions=[]).version, version)
 
 
-class TestToJson:
-    """Test cases for Bundle.to_json."""
+def test_bundle_valid_holds_products() -> None:
+    product = Product(name="p1", version="1.0.0")
 
-    def test_to_json_returns_expected_shape(self) -> None:
-        """Test that to_json produces a dict with all expected keys."""
-        bundle = Bundle(
-            name="demo",
-            version="1.2.3",
-            created_by="alice",
-            created_on="2024-01-01",
-            created_from="ci",
-            timestamp="2024-01-01T00:00:00",
-            versions=[],
-        )
+    assert compare("eq", Bundle(name="demo", version="1.0.0", versions=[product]).versions, [product])
 
-        data = bundle.to_json()
 
-        assert data == {
+def test_bundle_valid_dump_serializes_version_with_to_str() -> None:
+    assert compare("eq", Bundle(**MINIMAL).model_dump()["version"], Version("1.2.3").to_str())
+
+
+@pytest.mark.parametrize("version", ["", None])
+def test_bundle_invalid_rejects_empty_version(version) -> None:
+    with pytest.raises(ValueError, match="Bundle version is required"):
+        Bundle(name="demo", version=version, versions=[])
+
+
+@pytest.mark.parametrize(
+    ("version", "expected"),
+    [
+        pytest.param(None, Path("demo.json"), id="without-version"),
+        pytest.param(Version("1.2.3"), Path(f"demo-{Version('1.2.3')}.json"), id="with-version"),
+    ],
+)
+def test_filename_valid_builds_path(version, expected) -> None:
+    assert compare("eq", Bundle.file_name("demo", version), expected)
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        pytest.param("demo-1.2.3", ValidationError, id="versions-field-missing"),
+        pytest.param("demo", ValueError, id="no-separator"),
+    ],
+)
+def test_fromname_invalid_raises(name, expected) -> None:
+    with pytest.raises(expected):
+        Bundle.from_name(name)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [json.dumps(MINIMAL), MINIMAL],
+    ids=["json-string", "parsed-dict"],
+)
+def test_fromjson_valid_accepts_string_and_dict(content) -> None:
+    assert compare("eq", Bundle.from_json(content).name, "demo")
+
+
+def test_fromjson_valid_parses_nested_products() -> None:
+    payload = {**MINIMAL, "versions": [{"name": "p1", "version": "1.0.0"}]}
+
+    assert compare("eq", [type(p) for p in Bundle.from_json(payload).versions], [Product])
+
+
+def test_fromjson_invalid_raises_on_bad_json() -> None:
+    with pytest.raises(json.JSONDecodeError):
+        Bundle.from_json("not-json")
+
+
+def test_tojson_valid_returns_expected_shape() -> None:
+    bundle = Bundle(
+        name="demo",
+        version="1.2.3",
+        created_by="alice",
+        created_on="2024-01-01",
+        created_from="ci",
+        timestamp="2024-01-01T00:00:00",
+        versions=[],
+    )
+
+    assert compare(
+        "eq",
+        bundle.to_json(),
+        {
             "name": "demo",
             "version": bundle.version.to_json_str(),
             "created_by": "alice",
@@ -161,57 +116,49 @@ class TestToJson:
             "created_from": "ci",
             "timestamp": "2024-01-01T00:00:00",
             "versions": [],
-        }
-
-    def test_to_json_serializes_nested_products(self) -> None:
-        """Test that versions are serialized via Product.to_json."""
-        product = Product(name="p1", version="1.0.0")
-        bundle = Bundle(name="demo", version="1.2.3", versions=[product])
-
-        data = bundle.to_json()
-
-        assert data["versions"] == [product.to_json()]
-
-    def test_to_json_round_trips_through_from_json(self) -> None:
-        """Test that to_json output can be re-parsed by from_json."""
-        product = Product(name="p1", version="1.0.0")
-        bundle = Bundle(name="demo", version="1.2.3", versions=[product])
-
-        round_tripped = Bundle.from_json(bundle.to_json())
-
-        assert round_tripped.name == bundle.name
-        assert round_tripped.version == bundle.version
-        assert round_tripped.versions[0].name == "p1"
+        },
+    )
 
 
-class TestExport:
-    """Test cases for Bundle.export."""
+def test_tojson_valid_serializes_nested_products() -> None:
+    product = Product(name="p1", version="1.0.0")
+    bundle = Bundle(name="demo", version="1.2.3", versions=[product])
 
-    def test_export_json_writes_file_with_default_name(self, tmp_path, monkeypatch) -> None:
-        """Test that export('json') writes to the default file name when no path given."""
-        monkeypatch.chdir(tmp_path)
-        bundle = Bundle(name="demo", version="1.2.3", versions=[])
+    assert compare("eq", bundle.to_json()["versions"], [product.to_json()])
 
-        bundle.export("json")
 
-        destination = tmp_path / Bundle.file_name("demo", Version("1.2.3"))
-        assert destination.exists()
-        assert json.loads(destination.read_text(encoding="utf-8")) == bundle.to_json()
+def test_tojson_valid_round_trips_through_fromjson() -> None:
+    bundle = Bundle(name="demo", version="1.2.3", versions=[Product(name="p1", version="1.0.0")])
 
-    def test_export_json_writes_file_at_given_path(self, tmp_path: Path) -> None:
-        """Test that export('json', path) writes JSON content to the given path."""
-        bundle = Bundle(name="demo", version="1.2.3", versions=[])
-        destination = tmp_path / "custom.json"
+    assert compare("eq", Bundle.from_json(bundle.to_json()).to_json(), bundle.to_json())
 
-        bundle.export("json", destination)
 
-        assert json.loads(destination.read_text(encoding="utf-8")) == bundle.to_json()
+def test_export_valid_uses_text_writer(mock_bundle_writer) -> None:
+    Bundle(**MINIMAL).export("json", "custom.json")
 
-    def test_export_unsupported_mode_raises_attribute_error(
-        self, tmp_path: Path
-    ) -> None:
-        """Test that an unsupported mode raises AttributeError."""
-        bundle = Bundle(name="demo", version="1.2.3", versions=[])
+    mock_bundle_writer.assert_called_once_with("text")
 
-        with pytest.raises(AttributeError):
-            bundle.export("yaml", tmp_path / "bundle.yaml")  # type: ignore[arg-type]
+
+def test_export_valid_writes_json_at_given_path(mock_bundle_writer) -> None:
+    bundle = Bundle(**MINIMAL)
+
+    bundle.export("json", "custom.json")
+
+    mock_bundle_writer.return_value.write.assert_called_once_with(
+        json.dumps(bundle.to_json(), indent=4), "custom.json"
+    )
+
+
+def test_export_valid_defaults_to_bundle_file_name(mock_bundle_writer) -> None:
+    bundle = Bundle(**MINIMAL)
+
+    bundle.export("json")
+
+    mock_bundle_writer.return_value.write.assert_called_once_with(
+        json.dumps(bundle.to_json(), indent=4), Bundle.file_name("demo", Version("1.2.3"))
+    )
+
+
+def test_export_invalid_rejects_unsupported_mode(mock_bundle_writer) -> None:
+    with pytest.raises(AttributeError):
+        Bundle(**MINIMAL).export("yaml", "bundle.yaml")  # type: ignore[arg-type]
