@@ -39,9 +39,6 @@ core/python/git/versioner/factory.py
 core/python/git/versioner/pull_result.py
 core/python/git/versioner/status.py
 core/python/git/versioner/str_repr_mixin.py
-core/python/git/versioner/tests/test_dulwich_versioner_pull.py
-core/python/git/versioner/tests/test_dulwich_versioner_read.py
-core/python/git/versioner/tests/test_dulwich_versioner_write.py
 core/python/git/versioner/tests/test_factory_auth.py
 core/python/interactivity/tests/test_admin_prompter.py
 core/python/interactivity/tests/test_base.py
