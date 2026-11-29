@@ -43,12 +43,6 @@ core/python/git/versioner/tests/test_dulwich_versioner_pull.py
 core/python/git/versioner/tests/test_dulwich_versioner_read.py
 core/python/git/versioner/tests/test_dulwich_versioner_write.py
 core/python/git/versioner/tests/test_factory_auth.py
-core/python/installable/__init__.py
-core/python/installable/base.py
-core/python/installable/dependency_graph.py
-core/python/installable/factory.py
-core/python/installable/renderer.py
-core/python/installable/workarea_installable.py
 core/python/installer_support/env_loader.py
 core/python/installer_support/installation_table.py
 core/python/installer_support/installer_service.py
@@ -78,14 +72,6 @@ core/python/service/nexus_file.py
 core/python/service/nexus_files.py
 core/python/service/nexus_service.py
 core/python/service/tests/integration/test_nexus_download_and_extract.py
-core/python/updatable/__init__.py
-core/python/updatable/base.py
-core/python/updatable/factory.py
-core/python/updatable/installer_updatable.py
-core/python/updatable/interactive_updatable.py
-core/python/updatable/repair_updatable.py
-core/python/updatable/strict_updatable.py
-core/python/updatable/workarea_updatable.py
 core/python/upgradable/errors.py
 core/python/upgradable/installer_upgradable.py
 core/python/workarea/rule_action.py
