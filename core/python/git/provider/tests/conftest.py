@@ -53,3 +53,47 @@ def make_file_info() -> FileInfo:
     Scope: function.
     """
     return FileInfo(name="test_product", host="nexus.example.com", repository="raw", branch="master")
+
+
+# --- selector_provider ---
+@pytest.fixture
+def mock_clone_with_branch_fallback(mocker):
+    """Provide a strict mock of the branch-fallback clone used by the selector.
+
+    Replaces: git.provider.selector_provider.clone_with_branch_fallback.
+    Kind: mock.
+    Behaviour: returns ``"main"`` (the branch used).
+    Not exercised: real branch fallback and provider cloning.
+    Scope: function (calls are asserted per test).
+    """
+    mock = mocker.patch("git.provider.selector_provider.clone_with_branch_fallback", autospec=True)
+    mock.return_value = "main"
+    return mock
+
+
+@pytest.fixture
+def mock_get_branches_to_try(mocker):
+    """Provide a strict mock of the branch-ordering helper used by the selector.
+
+    Replaces: git.provider.selector_provider.get_branches_to_try.
+    Kind: stub.
+    Behaviour: returns ``["main"]``.
+    Not exercised: real branch ordering and de-duplication.
+    Scope: function.
+    """
+    mock = mocker.patch("git.provider.selector_provider.get_branches_to_try", autospec=True)
+    mock.return_value = ["main"]
+    return mock
+
+
+@pytest.fixture
+def mock_selector_log(mocker):
+    """Provide a mock of the selector module logger.
+
+    Replaces: git.provider.selector_provider.log.
+    Kind: mock.
+    Behaviour: records log calls, emits nothing.
+    Not exercised: real log output.
+    Scope: function.
+    """
+    return mocker.patch("git.provider.selector_provider.log", autospec=True)
