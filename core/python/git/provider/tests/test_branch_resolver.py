@@ -84,3 +84,10 @@ def test_clonewithbranchfallback_valid_empty_branches_plain_clone(mock_provider)
     """Without branches a plain clone with the commit is done."""
     clone_with_branch_fallback(mock_provider, "repo", _TARGET, [], commit_id="abc")
     mock_provider.clone_and_checkout.assert_called_once_with("repo", _TARGET, commit_id="abc")
+
+
+def test_clonewithbranchfallback_invalid_deferred_error_raised_after_loop(mock_provider, mocker) -> None:
+    """An error returned (not raised) for the last branch is raised once the loop ends."""
+    mocker.patch("git.provider.branch_resolver._attempt_clone_branch", autospec=True, return_value=ProviderError("deferred"))
+    with pytest.raises(ProviderError, match="deferred"):
+        clone_with_branch_fallback(mock_provider, "repo", _TARGET, ["main"])
