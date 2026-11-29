@@ -118,8 +118,9 @@ def populated_work(tmp_path: Path) -> Path:
 
     """
     work = tmp_path / "work"
-    _write(work / "f")
-    _write(work / "d" / "sub" / "g")
+    (work / "d" / "sub").mkdir(parents=True)
+    (work / "f").write_text("")
+    (work / "d" / "sub" / "g").write_text("")
     (tmp_path / "outside").mkdir()
     (work / "link").symlink_to(tmp_path / "outside")
     return work
