@@ -5,32 +5,6 @@ import pytest
 from cli.__main__ import main
 
 
-@pytest.fixture
-def mock_exit(mocker):
-    """Provide a mock of sys.exit as seen by cli.__main__.
-
-    Replaces: cli.__main__.sys.exit.
-    Kind: mock.
-    Behaviour: records the exit code and does not exit.
-    Not exercised: the real process exit.
-    Scope: function (a fresh call history per test).
-    """
-    return mocker.patch("cli.__main__.sys.exit", autospec=True)
-
-
-@pytest.fixture
-def mock_echo(mocker):
-    """Provide a mock of click.echo as seen by cli.__main__.
-
-    Replaces: cli.__main__.click.echo.
-    Kind: mock.
-    Behaviour: records the printed messages.
-    Not exercised: the real terminal output.
-    Scope: function (a fresh call history per test).
-    """
-    return mocker.patch("cli.__main__.click.echo", autospec=True)
-
-
 @pytest.mark.parametrize(
     ("error", "code"),
     [

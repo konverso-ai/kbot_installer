@@ -5,39 +5,19 @@ import re
 import string
 
 import pytest
-from database.base import DbSettings
-from database.utils import SAFE_ENCRYPT_SALT_SIZE, safe_encrypt
 from pytest_bdd import given, scenarios, then
 
-from cli import commands
 from cli.tests.integration.bdd.environment import Environment
 from cli.tests.integration.bdd.fakes import FakeDatabase
 from cli.tests.integration.bdd.steps_common import find_database, names, step
+from database.base import DbSettings
+from database.utils import SAFE_ENCRYPT_SALT_SIZE, safe_encrypt
 
 scenarios("features/KBOT-INST-06.feature")
 
+pytestmark = pytest.mark.usefixtures('admin_settings')
+
 HEX_DIGEST_SIZE = 64  # hex digest of HMAC-SHA256
-
-
-@pytest.fixture
-def stored_before() -> dict[str, dict[str, str | None]]:
-    """Keep the kbot users of each database (login to password hash) as the Given steps created them."""
-    return {}
-
-
-@pytest.fixture(autouse=True)
-def admin_settings(env: Environment) -> list[DbSettings]:
-    """Record the database settings the command passes to ``set_admin_password``."""
-    calls: list[DbSettings] = []
-    original = commands.set_admin_password
-
-    def spy(settings: DbSettings, password: str) -> None:
-        """Record the settings, then set the password for real."""
-        calls.append(settings)
-        original(settings, password)
-
-    env.monkeypatch.setattr(commands, "set_admin_password", spy)
-    return calls
 
 
 @given(step('the database "{db}" contains the kbot users "{users}"'))

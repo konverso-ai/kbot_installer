@@ -258,7 +258,7 @@ class FakeStorage:
         self.built.append((backend, name))
         return FakeStorageArea(self, backend, name)
 
-    def publish_product(  # noqa: PLR0913 - mirrors the published archive metadata
+    def publish_product(
         self,
         name: str,
         version: str,

@@ -8,7 +8,7 @@ from unittest.mock import create_autospec
 import pytest
 from click.testing import CliRunner
 
-from cli.commands import cli
+from cli.commands import _rebuild_database_on_pg_major_change, _run_upgrade, cli
 from database.internal_database import InternalDatabase
 from downloadable.bundle_downloadable import LOCAL_BUNDLE_FILE_NAME
 from upgradable.installer_upgradable import UpgradeOutcome
@@ -91,6 +91,7 @@ def run_cli():
 
     Returns:
         A callable ``(*args, input=None) -> click.testing.Result``.
+
     """
     runner = CliRunner()
 
@@ -190,3 +191,145 @@ def call_log(mocker, mock_commands):
     manager.attach_mock(mock_commands.WorkareaUpdatable, "relink")
     manager.attach_mock(mock_commands.install_product_python_requirements, "requirements")
     return manager
+
+
+# --- __main__ ---
+@pytest.fixture
+def mock_exit(mocker):
+    """Provide a mock of sys.exit as seen by cli.__main__.
+
+    Replaces: cli.__main__.sys.exit.
+    Kind: mock.
+    Behaviour: records the exit code and does not exit.
+    Not exercised: the real process exit.
+    Scope: function (a fresh call history per test).
+    """
+    return mocker.patch("cli.__main__.sys.exit", autospec=True)
+
+
+@pytest.fixture
+def mock_echo(mocker):
+    """Provide a mock of click.echo as seen by cli.__main__.
+
+    Replaces: cli.__main__.click.echo.
+    Kind: mock.
+    Behaviour: records the printed messages.
+    Not exercised: the real terminal output.
+    Scope: function (a fresh call history per test).
+    """
+    return mocker.patch("cli.__main__.click.echo", autospec=True)
+
+
+# --- commands ---
+@pytest.fixture
+def install_args(dir_args) -> list[str]:
+    """Provide a valid 'install' command line.
+
+    Replaces: nothing.
+    Kind: data.
+    Behaviour: installs product jira at 2025.03-dev into the test directories.
+    Not exercised: bundle installs.
+    Scope: function (paths are per test).
+    """
+    return ["install", "-p", "jira", "-v", "2025.03-dev", *dir_args]
+
+
+@pytest.fixture
+def schema_products(mock_commands):
+    """Make the dependency graph list kbot before jira.
+
+    Replaces: nothing more than mock_commands.
+    Kind: stub.
+    Behaviour: the topological order is ["kbot", "jira"].
+    Not exercised: real dependency resolution.
+    Scope: function (extends mock_commands).
+    """
+    mock_commands.DependencyGraph.return_value.get_topological_order.return_value = ["kbot", "jira"]
+    return mock_commands
+
+
+@pytest.fixture
+def upgrade_args(dir_args, kbot_workarea) -> list[str]:
+    """Provide a valid non-interactive 'upgrade' command line on an existing kbot workarea.
+
+    Replaces: nothing.
+    Kind: data.
+    Behaviour: upgrades product site to 2026.01 without asking for confirmation.
+    Not exercised: bundle upgrades.
+    Scope: function (paths are per test).
+    """
+    return ["upgrade", "-p", "site", "-v", "2026.01", "-y", *dir_args]
+
+
+@pytest.fixture
+def run_upgrade(mock_commands, installer_dir, workarea_dir):
+    """Provide a function calling _run_upgrade on the test directories.
+
+    Replaces: nothing more than mock_commands.
+    Kind: fake.
+    Behaviour: forwards keyword overrides (backup_path, skip_python_requirements, with_learn).
+    Not exercised: the click command wrapping _run_upgrade.
+    Scope: function (extends mock_commands).
+
+    Returns:
+        A callable ``(backup_path=None, *, skip_python_requirements=False, with_learn=False) -> None``.
+
+    """
+
+    def run(backup_path=None, *, skip_python_requirements=False, with_learn=False) -> None:
+        _run_upgrade(
+            mock_commands.upgradable,
+            installer_dir,
+            workarea_dir,
+            backup_path,
+            db_port=5432,
+            db_user="u",
+            db_password="p",
+            db_name="d",
+            skip_python_requirements=skip_python_requirements,
+            with_learn=with_learn,
+        )
+
+    return run
+
+
+@pytest.fixture
+def rebuild(mock_commands, installer_dir, workarea_dir):
+    """Provide a function calling _rebuild_database_on_pg_major_change on the test directories.
+
+    Replaces: nothing more than mock_commands.
+    Kind: fake.
+    Behaviour: PostgreSQL 16.2 is shipped, the data directory is version 15, major_version returns "16".
+    Not exercised: the command wrappers around the rebuild.
+    Scope: function (extends mock_commands).
+
+    Returns:
+        A callable ``(backup_path) -> None``.
+
+    """
+    mock_commands.resolve_pg_version.return_value = "16.2"
+    mock_commands.major_version.return_value = "16"
+    mock_commands.database.data_major_version.return_value = "15"
+
+    def run(backup_path) -> None:
+        _rebuild_database_on_pg_major_change(
+            installer_dir, workarea_dir, backup_path, db_port=5432, db_user="u", db_password="p", db_name="d"
+        )
+
+    return run
+
+
+@pytest.fixture
+def pg_major_change(mock_commands):
+    """Make the upgrade ship PostgreSQL 16.10 on top of a version 11 data directory.
+
+    Replaces: nothing more than mock_commands.
+    Kind: stub.
+    Behaviour: resolve_pg_version returns "16.10", major_version "16", data_major_version "11".
+    Not exercised: reading versions.env or the data directory PG_VERSION file.
+    Scope: function (extends mock_commands).
+    """
+    mock_commands.resolve_pg_version.return_value = "16.10"
+    mock_commands.major_version.return_value = "16"
+    mock_commands.database.data_major_version.return_value = "11"
+    return mock_commands

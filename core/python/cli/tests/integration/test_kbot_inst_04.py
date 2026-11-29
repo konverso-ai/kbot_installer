@@ -8,51 +8,19 @@ from pathlib import Path
 
 import pytest
 from dulwich import porcelain
-from git.versioner.dulwich_versioner import DulwichVersioner
 from pytest_bdd import given, scenarios, then
 
 from cli.tests.integration.bdd.environment import Environment
 from cli.tests.integration.bdd.fakes import product_xml
 from cli.tests.integration.bdd.steps_common import names, step
+from git.versioner.dulwich_versioner import DulwichVersioner
 
 scenarios("features/KBOT-INST-04.feature")
 
+pytestmark = pytest.mark.usefixtures('upgrade_fakes')
+
 # Questions 'upgrade' may ask, as click prints them.
 _PROMPT = re.compile(r"\[y/N\]: |\[Y/n\]: |\]: ")
-
-
-@pytest.fixture
-def pulls() -> list[tuple[str, str]]:
-    """Collect the (working copy folder, branch) of every git pull."""
-    return []
-
-
-@pytest.fixture(autouse=True)
-def upgrade_fakes(env: Environment, pulls: list[tuple[str, str]]) -> None:
-    """Add the fakes 'upgrade' needs on top of the shared ones.
-
-    - ``bin/dump_db.sh -f <file>`` writes the tables of the workarea's internal database as SQL.
-    - git pulls are recorded.
-    """
-
-    def dump_db(argv: list[str]) -> tuple[int, str, str]:
-        """Dump the workarea's internal database into the -f file."""
-        cluster = env.db.clusters.get(Path(argv[0]).parent.parent / "var" / "db")
-        tables = sorted({t for d in cluster.server.databases.values() for t in d.tables}) if cluster else []
-        path = Path(argv[argv.index("-f") + 1])
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("".join(f"CREATE TABLE {t} (id int);\n" for t in tables) or "-- empty\n", encoding="utf-8")
-        return 0, "", ""
-
-    env.procs.on("dump_db.sh", handler=dump_db)
-    pull = DulwichVersioner.pull
-
-    def recording_pull(self: DulwichVersioner, repository_path: str | Path, branch: str) -> object:
-        """Record the pull, then pull."""
-        pulls.append((env.sanitize(str(repository_path)), branch))
-        return pull(self, repository_path, branch)
-
-    env.monkeypatch.setattr(DulwichVersioner, "pull", recording_pull)
 
 
 def matching(env: Environment, pattern: str) -> list[Path]:

@@ -1,9 +1,5 @@
 """PO sheet KBOT-INST-05 — Database objects loading and training: steps used by this sheet only."""
 
-import errno
-import os
-import subprocess
-import sys
 
 import pytest
 from pytest_bdd import given, scenarios, then
@@ -13,22 +9,7 @@ from cli.tests.integration.bdd.steps_common import step
 
 scenarios("features/KBOT-INST-05.feature")
 
-
-@pytest.fixture(autouse=True)
-def workarea_scripts(env: Environment) -> None:
-    """Run processes like the OS does: a missing program raises, and output not captured reaches the terminal."""
-
-    def run(args: list[str], *a: object, **kw: object) -> subprocess.CompletedProcess[str | bytes]:
-        """Stand in for ``subprocess.run`` on top of the shared process fake."""
-        if not os.path.exists(args[0]):  # noqa: PTH110 - same check as the exec the real call does
-            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(args[0]))
-        result = env.procs.run(args, *a, **kw)
-        if not kw.get("capture_output") and kw.get("stdout") is None:
-            out = result.stdout
-            sys.stdout.write(out.decode() if isinstance(out, bytes) else out)
-        return result
-
-    env.monkeypatch.setattr(subprocess, "run", run)
+pytestmark = pytest.mark.usefixtures('workarea_scripts')
 
 
 @given(step('the program "{program}" prints "{text}"'))

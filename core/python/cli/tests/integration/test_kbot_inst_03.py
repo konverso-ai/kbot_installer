@@ -8,10 +8,6 @@ from pathlib import Path
 from dulwich import porcelain
 from dulwich.repo import Repo
 from pytest_bdd import given, parsers, scenarios, then
-from utils.bundle import Bundle
-from utils.product.build import Build
-from utils.product.product import Product
-from utils.version import Version
 
 from cli.tests.integration.bdd.environment import Environment
 from cli.tests.integration.bdd.fakes import product_json, product_xml
@@ -23,6 +19,10 @@ from cli.tests.integration.bdd.steps_common import (
     table_rows,
     write_product,
 )
+from utils.bundle import Bundle
+from utils.product.build import Build
+from utils.product.product import Product
+from utils.version import Version
 
 scenarios("features/KBOT-INST-03.feature")
 
