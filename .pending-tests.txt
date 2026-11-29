@@ -24,10 +24,6 @@ core/python/database/factory.py
 core/python/database/internal_database.py
 core/python/database/postgres_cluster.py
 core/python/database/utils.py
-core/python/downloadable/base.py
-core/python/downloadable/bundle_downloadable.py
-core/python/downloadable/factory.py
-core/python/downloadable/product_downloadable.py
 core/python/git/auth_factory.py
 core/python/git/auth_protocol.py
 core/python/git/bootstrap.py
@@ -97,15 +93,6 @@ core/python/service/nexus_file.py
 core/python/service/nexus_files.py
 core/python/service/nexus_service.py
 core/python/service/tests/integration/test_nexus_download_and_extract.py
-core/python/storage/azure_storage.py
-core/python/storage/base.py
-core/python/storage/config.py
-core/python/storage/download_utils.py
-core/python/storage/factory.py
-core/python/storage/nexus_storage.py
-core/python/storage/oci_storage.py
-core/python/storage/s3_storage.py
-core/python/storage/tests/integration/test_system_tar.py
 core/python/updatable/__init__.py
 core/python/updatable/base.py
 core/python/updatable/factory.py

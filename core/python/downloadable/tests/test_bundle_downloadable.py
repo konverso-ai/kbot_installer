@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import call
 
 import pytest
 
@@ -15,190 +15,218 @@ from downloadable.bundle_downloadable import (
 )
 from storage.base import StorageBackendEnum
 from utils.bundle import Bundle
-from utils.product.build import Build
-from utils.product.product import Product
 from utils.utils_for_unit_tests import compare
 
-
-def _bundle_json(name: str = "acme-bundle", version: str = "1.0.0") -> dict:
-    return {
-        "name": name,
-        "version": version,
+BUNDLE_JSON = json.dumps(
+    {
+        "name": "acme-bundle",
+        "version": "1.0.0",
         "versions": [
-            {
-                "@name": "child",
-                "build": {"branch": "main", "commit": "child-commit"},
-            },
-            {
-                "@name": "parent",
-                "build": {"branch": "main", "commit": "parent-commit"},
-            },
+            {"@name": "child", "build": {"branch": "main", "commit": "child-commit"}},
+            {"@name": "parent", "build": {"branch": "main", "commit": "parent-commit"}},
         ],
     }
+)
+
+KEYS = (
+    "ev-basic-2025.03.0016.json",
+    "ev-basic-2025.3.0018.json",
+    "ev-basic-2026.01.0001.json",
+    "ev-basic-plus-2025.03.0099.json",
+    "other/ev-basic-2025.03.0050.json",
+    "ev-basic-2025.03.0017.txt",
+    "ev-basic-.json",
+    "ev-basic-garbage.json",
+    "unrelated-2025.03.0099.json",
+)
 
 
 @pytest.fixture
-def mock_storages():
-    """Patch storage construction to return distinct mocks for the two areas."""
-    bundle_storage = MagicMock()
-    artifact_storage = MagicMock()
+def make_bundle_downloadable(
+    tmp_path: Path,
+    mock_bundle_storage,
+    mock_build_configured_storage,  # noqa: ARG001
+    mock_add_writer,  # noqa: ARG001
+    mock_bundle_installation_table_cls,  # noqa: ARG001
+    mock_storage_provider_cls,  # noqa: ARG001
+):
+    """Provide a factory building a BundleDownloadable over a stored descriptor.
 
-    def _build_storage(backend_name: str, area: str | None = None):  # noqa: ARG001
-        return bundle_storage if area == "bundles" else artifact_storage
+    Replaces: nothing (composes the mock_* fixtures it depends on).
+    Kind: data.
+    Behaviour: the bundles storage returns BUNDLE_JSON; the factory forwards optional table/verbose.
+    Not exercised: real storage, writing and table rendering.
+    Scope: function.
+    """
+    mock_bundle_storage.get.return_value = BUNDLE_JSON
 
-    with patch(
-        "downloadable.bundle_downloadable.build_configured_storage",
-        side_effect=_build_storage,
-    ):
-        yield bundle_storage, artifact_storage
-
-
-@pytest.fixture
-def mock_writer():
-    """Patch add_writer to avoid touching the filesystem for the bundle cache file."""
-    writer = MagicMock()
-    with patch("downloadable.bundle_downloadable.add_writer", return_value=writer):
-        yield writer
-
-
-class TestBundleDownloadableInit:
-    """Tests for bundle descriptor resolution."""
-
-    def test_init_fetches_and_caches_bundle_descriptor(
-        self, tmp_path: Path, mock_storages, mock_writer
-    ) -> None:
-        """The bundle descriptor should be fetched from the bundles container and cached."""
-        bundle_storage, _artifact_storage = mock_storages
-        bundle_storage.get.return_value = json.dumps(_bundle_json())
-
-        downloadable = BundleDownloadable(
-            storage_name=StorageBackendEnum.S3,
-            name="acme-bundle",
-            installer_dir=tmp_path,
+    def _make(**kwargs: object) -> BundleDownloadable:
+        return BundleDownloadable(
+            storage_name=StorageBackendEnum.S3, name="acme-bundle", installer_dir=tmp_path, **kwargs
         )
 
-        bundle_storage.get.assert_called_once_with(
-            str(Bundle.file_name("acme-bundle"))
-        )
-        mock_writer.write.assert_called_once_with(
-            bundle_storage.get.return_value, tmp_path / LOCAL_BUNDLE_FILE_NAME
-        )
-        assert downloadable is not None
-
-    def test_init_raises_when_bundle_not_found(
-        self, tmp_path: Path, mock_storages, mock_writer
-    ) -> None:
-        """A missing bundle descriptor should raise ValueError."""
-        bundle_storage, _artifact_storage = mock_storages
-        bundle_storage.get.return_value = None
-
-        with pytest.raises(ValueError, match="was not found"):
-            BundleDownloadable(
-                storage_name=StorageBackendEnum.S3,
-                name="acme-bundle",
-                installer_dir=tmp_path,
-            )
+    return _make
 
 
-class TestBundleDownloadableDownload:
-    """Tests for downloading every product declared by the bundle."""
+def test_bundledownloadable_valid_fetches_descriptor_from_bundles_storage(
+    make_bundle_downloadable, mock_bundle_storage
+) -> None:
+    """The descriptor is read from the bundles storage under its file name."""
+    make_bundle_downloadable()
 
-    def test_download_creates_one_product_downloadable_per_product(
-        self, tmp_path: Path, mock_storages, mock_writer
-    ) -> None:
-        """Each product in the bundle should be downloaded via ProductDownloadable."""
-        bundle_storage, _artifact_storage = mock_storages
-        bundle_storage.get.return_value = json.dumps(_bundle_json())
-
-        downloadable = BundleDownloadable(
-            storage_name=StorageBackendEnum.S3,
-            name="acme-bundle",
-            installer_dir=tmp_path,
-        )
-
-        with patch(
-            "downloadable.bundle_downloadable.ProductDownloadable"
-        ) as mock_product_downloadable_cls:
-            mock_instance = MagicMock()
-            mock_product_downloadable_cls.return_value = mock_instance
-
-            downloadable.download(tmp_path)
-
-            assert mock_product_downloadable_cls.call_count == 2
-            downloaded_names = {
-                call.kwargs["product"].name
-                for call in mock_product_downloadable_cls.call_args_list
-            }
-            assert downloaded_names == {"child", "parent"}
-            for call in mock_product_downloadable_cls.call_args_list:
-                assert call.kwargs["include_dependencies"] is False
-            assert mock_instance.download.call_count == 2
-
-    def test_download_uses_storage_provider_for_pinned_commits(
-        self, tmp_path: Path, mock_storages, mock_writer
-    ) -> None:
-        """Bundle products should be downloaded through a StorageProvider that
-        supports commit pinning, targeting the artifact storage container.
-        """
-        bundle_storage, artifact_storage = mock_storages
-        bundle_storage.get.return_value = json.dumps(_bundle_json())
-
-        with patch(
-            "downloadable.bundle_downloadable.StorageProvider"
-        ) as mock_storage_provider_cls:
-            mock_provider = MagicMock()
-            mock_storage_provider_cls.return_value = mock_provider
-
-            downloadable = BundleDownloadable(
-                storage_name=StorageBackendEnum.S3,
-                name="acme-bundle",
-                installer_dir=tmp_path,
-            )
-
-            mock_storage_provider_cls.assert_called_once_with(
-                storage=artifact_storage
-            )
-
-            with patch(
-                "downloadable.bundle_downloadable.ProductDownloadable"
-            ) as mock_product_downloadable_cls:
-                downloadable.download(tmp_path)
-
-                for call in mock_product_downloadable_cls.call_args_list:
-                    assert call.kwargs["provider"] is mock_provider
+    mock_bundle_storage.get.assert_called_once_with(str(Bundle.file_name("acme-bundle")))
 
 
-class TestFindLatestBundleName:
-    """Tests for resolving the latest bundle of the same name and major.minor."""
+def test_bundledownloadable_valid_caches_descriptor_locally(
+    make_bundle_downloadable, mock_add_writer, tmp_path: Path
+) -> None:
+    """The raw descriptor is cached under the fixed local file name."""
+    make_bundle_downloadable()
 
-    KEYS = (
-        "ev-basic-2025.03.0016.json",
-        "ev-basic-2025.3.0018.json",
-        "ev-basic-2026.01.0001.json",
-        "ev-basic-plus-2025.03.0099.json",
-        "other/ev-basic-2025.03.0050.json",
-        "ev-basic-2025.03.0017.txt",
+    mock_add_writer.return_value.write.assert_called_once_with(BUNDLE_JSON, tmp_path / LOCAL_BUNDLE_FILE_NAME)
+
+
+def test_bundledownloadable_valid_uses_text_writer(make_bundle_downloadable, mock_add_writer) -> None:
+    """The descriptor is written with the text writer."""
+    make_bundle_downloadable()
+
+    mock_add_writer.assert_called_once_with("text")
+
+
+def test_bundledownloadable_valid_builds_one_storage_per_area(
+    make_bundle_downloadable, mock_build_configured_storage
+) -> None:
+    """Bundles and artifacts storages are built for the configured backend."""
+    make_bundle_downloadable()
+
+    mock_build_configured_storage.assert_has_calls([call("s3", area="bundles"), call("s3", area="artifacts")])
+
+
+def test_bundledownloadable_valid_provider_reads_artifacts_storage(
+    make_bundle_downloadable, mock_storage_provider_cls, mock_artifact_storage
+) -> None:
+    """Products are downloaded through a StorageProvider on the artifacts storage."""
+    make_bundle_downloadable()
+
+    mock_storage_provider_cls.assert_called_once_with(storage=mock_artifact_storage)
+
+
+def test_bundledownloadable_valid_creates_table_with_verbose(
+    make_bundle_downloadable, mock_bundle_installation_table_cls
+) -> None:
+    """Without a table, a new one is created with the verbose flag."""
+    make_bundle_downloadable(verbose=True)
+
+    mock_bundle_installation_table_cls.assert_called_once_with(verbose=True)
+
+
+def test_bundledownloadable_valid_keeps_given_table(
+    make_bundle_downloadable, mock_bundle_installation_table_cls, mocker
+) -> None:
+    """A given table is used as is, no other table is created."""
+    make_bundle_downloadable(table=mocker.sentinel.table)
+
+    mock_bundle_installation_table_cls.assert_not_called()
+
+
+def test_bundledownloadable_invalid_missing_descriptor_raises(make_bundle_downloadable, mock_bundle_storage) -> None:
+    """A missing bundle descriptor raises ValueError."""
+    mock_bundle_storage.get.return_value = None
+
+    with pytest.raises(ValueError, match="was not found"):
+        make_bundle_downloadable()
+
+
+def test_download_valid_fits_table_to_product_names(
+    make_bundle_downloadable, mock_bundle_installation_table_cls, tmp_path: Path
+) -> None:
+    """The table is sized for every product name of the bundle."""
+    seen: list[str] = []
+    mock_bundle_installation_table_cls.return_value.fit_product_names.side_effect = seen.extend
+    downloadable = make_bundle_downloadable()
+
+    downloadable.download(tmp_path)
+
+    assert compare("eq", seen, ["child", "parent"])
+
+
+def test_download_valid_downloads_each_product(
+    make_bundle_downloadable, mock_bundle_product_downloadable_cls, tmp_path: Path
+) -> None:
+    """Each product of the bundle gets its own ProductDownloadable."""
+    downloadable = make_bundle_downloadable()
+
+    downloadable.download(tmp_path)
+
+    assert compare(
+        "eq",
+        [c.kwargs["product"].name for c in mock_bundle_product_downloadable_cls.call_args_list],
+        ["child", "parent"],
     )
 
-    @staticmethod
-    def _storage(keys: tuple[str, ...]) -> MagicMock:
-        storage = MagicMock()
-        storage.list.return_value = iter(keys)
-        return storage
 
-    def test_returns_highest_parsed_version_of_same_major_minor(self) -> None:
-        """Versions are compared once parsed; other names, majors, folders and extensions are ignored."""
-        current = Bundle(name="ev-basic", version="2025.03.0016", versions=[])
+def test_download_valid_never_includes_dependencies(
+    make_bundle_downloadable, mock_bundle_product_downloadable_cls, tmp_path: Path
+) -> None:
+    """Bundle products follow the descriptor, never their own dependencies."""
+    downloadable = make_bundle_downloadable()
 
-        assert compare(
-            "eq",
-            find_latest_bundle_name(self._storage(self.KEYS), current.name, current.version),
-            "ev-basic-2025.3.0018",
-        )
+    downloadable.download(tmp_path)
 
-    def test_raises_when_no_bundle_matches(self) -> None:
-        """No bundle with the same major.minor raises a ValueError."""
-        current = Bundle(name="ev-basic", version="2024.01.0001", versions=[])
+    assert compare(
+        "eq",
+        [c.kwargs["include_dependencies"] for c in mock_bundle_product_downloadable_cls.call_args_list],
+        [False, False],
+    )
 
-        with pytest.raises(ValueError, match=r"No bundle 'ev-basic' 2024\.01\.\* found in storage"):
-            find_latest_bundle_name(self._storage(self.KEYS), current.name, current.version)
+
+def test_download_valid_shares_storage_provider(
+    make_bundle_downloadable, mock_bundle_product_downloadable_cls, mock_storage_provider_cls, tmp_path: Path
+) -> None:
+    """Every product is downloaded through the bundle's storage provider."""
+    downloadable = make_bundle_downloadable()
+
+    downloadable.download(tmp_path)
+
+    assert compare(
+        "eq",
+        [c.kwargs["provider"] for c in mock_bundle_product_downloadable_cls.call_args_list],
+        [mock_storage_provider_cls.return_value] * 2,
+    )
+
+
+def test_download_valid_downloads_into_path(
+    make_bundle_downloadable, mock_bundle_product_downloadable_cls, tmp_path: Path
+) -> None:
+    """Each product is downloaded into the given path."""
+    downloadable = make_bundle_downloadable()
+
+    downloadable.download(tmp_path)
+
+    mock_bundle_product_downloadable_cls.return_value.download.assert_has_calls([call(tmp_path)] * 2)
+
+
+@pytest.mark.parametrize(
+    ("name", "version", "expected"),
+    [
+        pytest.param("ev-basic", "2025.03.0016", "ev-basic-2025.3.0018", id="highest-parsed-version"),
+        pytest.param("ev-basic", "2026.01.0000", "ev-basic-2026.01.0001", id="other-major-minor"),
+    ],
+)
+def test_findlatestbundlename_valid_picks_highest_version(
+    mock_bundle_storage, name: str, version: str, expected: str
+) -> None:
+    """Versions are compared once parsed; other names, folders and extensions are ignored."""
+    mock_bundle_storage.list.return_value = iter(KEYS)
+    parsed = Bundle(name=name, version=version, versions=[]).version
+
+    assert compare("eq", find_latest_bundle_name(mock_bundle_storage, name, parsed), expected)
+
+
+def test_findlatestbundlename_invalid_no_matching_bundle_raises(mock_bundle_storage) -> None:
+    """No bundle with the same major.minor raises a ValueError."""
+    mock_bundle_storage.list.return_value = iter(KEYS)
+    parsed = Bundle(name="ev-basic", version="2024.01.0001", versions=[]).version
+
+    with pytest.raises(ValueError, match=r"No bundle 'ev-basic' 2024\.01\.\* found in storage"):
+        find_latest_bundle_name(mock_bundle_storage, "ev-basic", parsed)
