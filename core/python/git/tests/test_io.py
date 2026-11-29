@@ -2,35 +2,53 @@
 
 from pathlib import Path
 
+import pytest
+from pytest_mock import MockerFixture
+
 from git.io import write_repository
-from git.models import GitProtocol, GitProvider, GitRepo, RepoType
-from utils.product import Product
+from git.models import GitRepo
 from utils.utils_for_unit_tests import compare
 
 
-class _SettingsStub:
-    """Minimal settings object for repository export."""
+@pytest.fixture
+def stub_ensure_file_path(mocker: MockerFixture):
+    """Provide a stub of ensure_file_path that creates parent directories.
 
-    def to_conf(self) -> str:
-        return "key=value"
+    Replaces: git.io.ensure_file_path.
+    Kind: stub.
+    Behaviour: creates the parent directory of the path and returns the path.
+    Not exercised: the real path validation of ``utils.path_utils``.
+    Scope: function (records calls per test).
+    """
 
-    def to_json(self) -> str:
-        return "{}"
+    def _ensure(path: Path) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
+
+    return mocker.patch("git.io.ensure_file_path", autospec=True, side_effect=_ensure)
 
 
-def test_writerepository_valid_writes_exported_files(tmp_path: Path) -> None:
-    repo = GitRepo(
-        name="jira",
-        protocol=GitProtocol.HTTPS,
-        provider=GitProvider.GITHUB,
-        type=RepoType.SITE,
-        product=Product.from_dict({"name": "jira", "version": "1.0.0"}),
-        settings=_SettingsStub(),
-    )
+def test_writerepository_valid_writes_exported_content(
+    mock_repo: GitRepo, stub_ensure_file_path, tmp_path: Path
+) -> None:
+    write_repository(mock_repo, tmp_path)
 
-    write_repository(repo, tmp_path)
+    assert compare("eq", (tmp_path / "conf" / "a.txt").read_text(encoding="utf-8"), "content")
 
-    assert compare("eq", (tmp_path / "description.xml").exists(), True)
-    assert compare("eq", (tmp_path / "pyproject.toml").exists(), True)
-    assert compare("eq", (tmp_path / "conf" / "kbot.conf").exists(), True)
-    assert compare("eq", (tmp_path / "conf" / "kbot.json").exists(), True)
+
+def test_writerepository_valid_resolves_root_before_ensuring_path(
+    mock_repo: GitRepo, stub_ensure_file_path, tmp_path: Path
+) -> None:
+    write_repository(mock_repo, str(tmp_path))
+
+    stub_ensure_file_path.assert_called_once_with(tmp_path.resolve() / "conf/a.txt")
+
+
+def test_writerepository_valid_empty_export_writes_nothing(
+    mock_repo: GitRepo, stub_ensure_file_path
+) -> None:
+    mock_repo.export.return_value = {}
+
+    write_repository(mock_repo, "unused")
+
+    stub_ensure_file_path.assert_not_called()
