@@ -212,7 +212,7 @@ test files listed in `.pending-tests.txt` are not yet compliant and are exempt; 
 shrink, and `fail_under` in `[tool.coverage.report]` of `pyproject.toml` may only rise.
 
 A unit test of `<D>/<stem>.py` lives in `<D>/tests/test_<stem>.py`; integration tests live in
-`<D>/tests/integration/`. `core/python/installer_tests/` is legacy and pending redistribution.
+`<D>/tests/integration/`.
 Coverage config lives in `pyproject.toml` (`[tool.coverage.*]`, C tracer: the `sysmon` core
 breaks per-test contexts). `core/python/conftest.py` applies session-wide to every test:
 `os.fsync` is a no-op and `GIT_CONFIG_GLOBAL`/`GIT_CONFIG_NOSYSTEM` hide the user/system gitconfig
