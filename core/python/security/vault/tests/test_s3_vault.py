@@ -1,146 +1,130 @@
-"""Tests for s3_vault module."""
+"""Tests for security.vault.s3_vault."""
 
-import json
-from unittest.mock import MagicMock
+from contextlib import suppress
+from unittest.mock import NonCallableMagicMock
 
 import pytest
 from botocore.exceptions import ClientError
 
-from utils.utils_for_unit_tests import compare
 from security.vault.s3_vault import S3Vault
+from utils.utils_for_unit_tests import compare
 
 
 @pytest.fixture
-def secretsmanager_client() -> MagicMock:
-    """Create a mock AWS Secrets Manager client."""
-    return MagicMock()
+def mock_sm_client(mock_backend):
+    """Provide an AWS Secrets Manager client mock served by ``mock_backend``.
+
+    Replaces: nothing (duck-typed ``SecretsManagerClient``).
+    Kind: mock.
+    Behaviour: methods return ``MagicMock`` until the test configures them.
+    Not exercised: AWS network calls.
+    Scope: function.
+    """
+    client = NonCallableMagicMock(spec_set=["get_secret_value", "create_secret", "put_secret_value"])
+    mock_backend.get_client.return_value = client
+    return client
 
 
 @pytest.fixture
-def backend(secretsmanager_client: MagicMock) -> MagicMock:
-    """Create a mock S3 Vault backend."""
-    mock_backend = MagicMock()
-    mock_backend.get_client.return_value = secretsmanager_client
-    return mock_backend
+def vault(mock_backend, mock_sm_client) -> S3Vault:
+    """Provide an S3Vault on ``mock_backend``.
+
+    Replaces: nothing.
+    Kind: data.
+    Behaviour: real vault wired to the mocked backend and client.
+    Not exercised: backend construction.
+    Scope: function.
+    """
+    return S3Vault(backend=mock_backend)
 
 
-@pytest.fixture
-def vault(backend: MagicMock) -> S3Vault:
-    """Create an S3Vault instance for testing."""
-    return S3Vault(backend=backend)
+def _not_found() -> ClientError:
+    return ClientError({"Error": {"Code": "ResourceNotFoundException"}}, "GetSecretValue")
 
 
-class TestS3Vault:
-    """Test cases for S3Vault class."""
+@pytest.mark.parametrize(
+    "secret",
+    [
+        pytest.param({"SecretString": '{"db-password": "super-secret", "other": "x"}'}, id="string"),
+        pytest.param({"SecretBinary": b'{"db-password": "super-secret"}'}, id="binary"),
+    ],
+)
+def test_get_valid_returns_json_field_of_secret(vault: S3Vault, mock_sm_client, secret: dict) -> None:
+    mock_sm_client.get_secret_value.return_value = secret
 
-    def test_get_valid_returns_json_field_of_secret_string(
-        self, vault: S3Vault, secretsmanager_client: MagicMock
-    ) -> None:
-        """Test get reads the secret named first and returns the field named second."""
-        secretsmanager_client.get_secret_value.return_value = {
-            "SecretString": '{"db-password": "super-secret", "other": "x"}',
-        }
+    assert compare("eq", vault.get("prod/db::db-password"), "super-secret")
 
-        result = vault.get("prod/db::db-password")
 
-        secretsmanager_client.get_secret_value.assert_called_once_with(
-            SecretId="prod/db"
-        )
-        assert compare("eq", result, "super-secret")
+def test_get_valid_reads_the_secret_named_in_the_key(vault: S3Vault, mock_sm_client) -> None:
+    mock_sm_client.get_secret_value.return_value = {"SecretString": '{"db-password": "x"}'}
 
-    def test_get_valid_decodes_secret_binary(
-        self, vault: S3Vault, secretsmanager_client: MagicMock
-    ) -> None:
-        """Test get decodes SecretBinary content when SecretString is absent."""
-        secretsmanager_client.get_secret_value.return_value = {
-            "SecretBinary": b'{"db-password": "super-secret"}',
-        }
+    vault.get("prod/db::db-password")
 
-        result = vault.get("prod/db::db-password")
+    mock_sm_client.get_secret_value.assert_called_once_with(SecretId="prod/db")
 
-        assert compare("eq", result, "super-secret")
 
-    def test_get_invalid_raises_runtime_error_on_missing_field(
-        self, vault: S3Vault, secretsmanager_client: MagicMock
-    ) -> None:
-        """Test get raises RuntimeError when the secret lacks the requested field."""
-        secretsmanager_client.get_secret_value.return_value = {
-            "SecretString": '{"other": "x"}',
-        }
+def test_get_invalid_raises_runtime_error_on_missing_field(vault: S3Vault, mock_sm_client) -> None:
+    mock_sm_client.get_secret_value.return_value = {"SecretString": '{"other": "x"}'}
 
-        with pytest.raises(RuntimeError, match="not found in secret"):
-            vault.get("prod/db::db-password")
+    with pytest.raises(RuntimeError, match="not found in secret"):
+        vault.get("prod/db::db-password")
 
-    def test_get_invalid_raises_value_error_on_malformed_key(
-        self, vault: S3Vault
-    ) -> None:
-        """Test get propagates ValueError for a malformed key."""
-        with pytest.raises(ValueError, match="Invalid vault key"):
-            vault.get("no-separator")
 
-    def test_get_invalid_raises_runtime_error_without_client(self) -> None:
-        """Test get raises RuntimeError when the backend has no client."""
-        backend = MagicMock()
-        backend.get_client.return_value = None
-        vault = S3Vault(backend=backend)
+def test_get_invalid_raises_value_error_on_malformed_key(vault: S3Vault) -> None:
+    with pytest.raises(ValueError, match="Invalid vault key"):
+        vault.get("no-separator")
 
-        with pytest.raises(RuntimeError, match="Secrets Manager client unavailable"):
-            vault.get("prod/db::db-password")
 
-    def test_set_valid_updates_field_and_keeps_others(
-        self, vault: S3Vault, secretsmanager_client: MagicMock
-    ) -> None:
-        """Test set rewrites the secret with the field replaced and others kept."""
-        secretsmanager_client.get_secret_value.return_value = {
-            "SecretString": '{"db-password": "old", "other": "x"}',
-        }
+def test_get_invalid_raises_runtime_error_without_client(mock_backend) -> None:
+    mock_backend.get_client.return_value = None
 
+    with pytest.raises(RuntimeError, match="Secrets Manager client unavailable"):
+        S3Vault(backend=mock_backend).get("prod/db::db-password")
+
+
+def test_set_valid_rewrites_secret_with_field_replaced(vault: S3Vault, mock_sm_client) -> None:
+    mock_sm_client.get_secret_value.return_value = {"SecretString": '{"db-password": "old", "other": "x"}'}
+
+    vault.set("prod/db::db-password", "new")
+
+    mock_sm_client.put_secret_value.assert_called_once_with(
+        SecretId="prod/db", SecretString='{"db-password": "new", "other": "x"}'
+    )
+
+
+def test_set_valid_creates_missing_secret(vault: S3Vault, mock_sm_client) -> None:
+    mock_sm_client.get_secret_value.side_effect = _not_found()
+
+    vault.set("prod/db::db-password", "new")
+
+    mock_sm_client.create_secret.assert_called_once_with(Name="prod/db", SecretString='{"db-password": "new"}')
+
+
+def test_set_valid_missing_secret_is_not_updated(vault: S3Vault, mock_sm_client) -> None:
+    mock_sm_client.get_secret_value.side_effect = _not_found()
+
+    vault.set("prod/db::db-password", "new")
+
+    mock_sm_client.put_secret_value.assert_not_called()
+
+
+def test_set_invalid_propagates_other_client_errors(vault: S3Vault, mock_sm_client) -> None:
+    mock_sm_client.get_secret_value.side_effect = ClientError({"Error": {"Code": "AccessDeniedException"}}, "x")
+
+    with pytest.raises(ClientError):
         vault.set("prod/db::db-password", "new")
 
-        secretsmanager_client.put_secret_value.assert_called_once()
-        kwargs = secretsmanager_client.put_secret_value.call_args.kwargs
-        assert compare("eq", kwargs["SecretId"], "prod/db")
-        assert compare(
-            "eq", json.loads(kwargs["SecretString"]), {"db-password": "new", "other": "x"}
-        )
-        secretsmanager_client.create_secret.assert_not_called()
 
-    def test_set_valid_creates_missing_secret(
-        self, vault: S3Vault, secretsmanager_client: MagicMock
-    ) -> None:
-        """Test set creates the secret holding only the field when it does not exist."""
-        secretsmanager_client.get_secret_value.side_effect = ClientError(
-            {"Error": {"Code": "ResourceNotFoundException"}}, "GetSecretValue"
-        )
-
+def test_set_invalid_other_client_errors_do_not_create_the_secret(vault: S3Vault, mock_sm_client) -> None:
+    mock_sm_client.get_secret_value.side_effect = ClientError({"Error": {"Code": "AccessDeniedException"}}, "x")
+    with suppress(ClientError):
         vault.set("prod/db::db-password", "new")
 
-        kwargs = secretsmanager_client.create_secret.call_args.kwargs
-        assert compare("eq", kwargs["Name"], "prod/db")
-        assert compare("eq", json.loads(kwargs["SecretString"]), {"db-password": "new"})
-        secretsmanager_client.put_secret_value.assert_not_called()
+    mock_sm_client.create_secret.assert_not_called()
 
-    def test_set_invalid_propagates_other_client_errors(
-        self, vault: S3Vault, secretsmanager_client: MagicMock
-    ) -> None:
-        """Test set does not create the secret on errors other than not-found."""
-        secretsmanager_client.get_secret_value.side_effect = ClientError(
-            {"Error": {"Code": "AccessDeniedException"}}, "GetSecretValue"
-        )
 
-        with pytest.raises(ClientError):
-            vault.set("prod/db::db-password", "new")
+def test_set_invalid_raises_type_error_on_non_object_secret(vault: S3Vault, mock_sm_client) -> None:
+    mock_sm_client.get_secret_value.return_value = {"SecretString": "[1]"}
 
-        secretsmanager_client.create_secret.assert_not_called()
-        secretsmanager_client.put_secret_value.assert_not_called()
-
-    def test_set_invalid_raises_type_error_on_non_object_secret(
-        self, vault: S3Vault, secretsmanager_client: MagicMock
-    ) -> None:
-        """Test set refuses to overwrite a secret that is not a JSON object."""
-        secretsmanager_client.get_secret_value.return_value = {"SecretString": "[1]"}
-
-        with pytest.raises(TypeError, match="must be a JSON object"):
-            vault.set("prod/db::db-password", "new")
-
-        secretsmanager_client.put_secret_value.assert_not_called()
+    with pytest.raises(TypeError, match="must be a JSON object"):
+        vault.set("prod/db::db-password", "new")

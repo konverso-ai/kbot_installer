@@ -1,29 +1,26 @@
-"""Tests for environment_vault module."""
+"""Tests for security.vault.environment_vault."""
 
 import pytest
 
-from utils.utils_for_unit_tests import compare
 from security.vault.environment_vault import EnvironmentVault
+from utils.utils_for_unit_tests import compare
 
 
-class TestEnvironmentVault:
-    """Test cases for EnvironmentVault class."""
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        pytest.param("KBOT_TEST_SECRET", "super-secret", id="plain"),
+        pytest.param("A::B", "value", id="separator-kept-as-is"),
+    ],
+)
+def test_get_valid_returns_environment_variable(monkeypatch: pytest.MonkeyPatch, name: str, value: str) -> None:
+    monkeypatch.setenv(name, value)
 
-    def test_get_valid_returns_environment_variable(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Test get returns the environment variable value."""
-        monkeypatch.setenv("KBOT_TEST_SECRET", "super-secret")
+    assert compare("eq", EnvironmentVault().get(name), value)
 
-        assert compare("eq", EnvironmentVault().get("KBOT_TEST_SECRET"), "super-secret")
 
-    def test_get_valid_keeps_key_with_separator_as_is(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Test get does not parse '::' as a vault-name separator."""
-        monkeypatch.setenv("A::B", "value")
+def test_get_invalid_raises_runtime_error_when_undefined(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("KBOT_TEST_SECRET", raising=False)
 
-        assert compare("eq", EnvironmentVault().get("A::B"), "value")
-
-    def test_get_invalid_raises_runtime_error_when_undefined(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Test get raises RuntimeError for an undefined environment variable."""
-        monkeypatch.delenv("KBOT_TEST_SECRET", raising=False)
-
-        with pytest.raises(RuntimeError, match="'KBOT_TEST_SECRET' is not defined"):
-            EnvironmentVault().get("KBOT_TEST_SECRET")
+    with pytest.raises(RuntimeError, match="'KBOT_TEST_SECRET' is not defined"):
+        EnvironmentVault().get("KBOT_TEST_SECRET")

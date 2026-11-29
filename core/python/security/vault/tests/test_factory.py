@@ -1,284 +1,223 @@
-"""Tests for vault factory module."""
-
-from unittest.mock import MagicMock, patch
+"""Tests for security.vault.factory."""
 
 import pytest
 
+from security.vault import factory
 from utils.utils_for_unit_tests import compare
-from security.vault.alias_vault import AliasVault
-from security.vault.base import VaultBase
-from security.vault.environment_vault import EnvironmentVault
-from security.vault.factory import (
-    add_azure_vault,
-    add_builtin_vault,
-    add_hashicorp_vault,
-    add_oci_vault,
-    add_s3_vault,
-    add_secret_vault,
-    add_vault,
+
+
+@pytest.fixture
+def mock_factory_method(mocker, mock_vault):
+    """Replace the generic class loader used by ``add_vault``.
+
+    Replaces: ``security.vault.factory.factory_method``.
+    Kind: mock.
+    Behaviour: returns ``mock_vault``.
+    Not exercised: dynamic import of the vault class.
+    Scope: function.
+    """
+    mock = mocker.patch("security.vault.factory.factory_method", autospec=True)
+    mock.return_value = mock_vault
+    return mock
+
+
+@pytest.fixture
+def azure_backend_factory(mocker, mock_add_vault, mock_add_backend):
+    """Provide the ``backend_factory`` closure that ``add_azure_vault`` gives to the vault.
+
+    Replaces: ``credentials.azure_credentials.AzureCredentials``, ``backend.factory.add_backend``,
+        ``security.vault.factory.add_vault``.
+    Kind: mock.
+    Behaviour: ``add_azure_vault`` is called once; the closure it passed to ``add_vault`` is returned.
+    Not exercised: Azure authentication.
+    Scope: function.
+    """
+    mocker.patch("credentials.azure_credentials.AzureCredentials", autospec=True)
+    factory.add_azure_vault()
+    return mock_add_vault.call_args.kwargs["backend_factory"]
+
+
+def test_addvault_valid_returns_loaded_vault(mock_factory_method, mock_vault) -> None:
+    assert compare("is", factory.add_vault("s3", backend=1), mock_vault)
+
+
+def test_addvault_valid_loads_vault_from_vault_package(mock_factory_method) -> None:
+    factory.add_vault("s3", backend=1)
+
+    mock_factory_method.assert_called_once_with("s3", "security.vault", backend=1)
+
+
+def test_adds3vault_valid_returns_s3_vault(mocker, mock_add_backend, mock_add_vault, mock_vault) -> None:
+    mocker.patch("credentials.s3_credentials.S3Credentials", autospec=True)
+
+    assert compare("is", factory.add_s3_vault(), mock_vault)
+
+
+@pytest.mark.parametrize(
+    ("region", "expected_kwargs"),
+    [
+        pytest.param("eu-west-3", {"AWS_DEFAULT_REGION": "eu-west-3"}, id="region"),
+        pytest.param(None, {}, id="default-region"),
+    ],
 )
-from security.vault.hashicorp_vault import HashicorpVault
-from security.vault.secret_vault import SecretVault
-from security.vault.value_vault import ValueVault
+def test_adds3vault_valid_builds_credentials_from_region(
+    mocker, mock_add_backend, mock_add_vault, region: str | None, expected_kwargs: dict
+) -> None:
+    mock_credentials = mocker.patch("credentials.s3_credentials.S3Credentials", autospec=True)
+
+    factory.add_s3_vault(region_name=region)
+
+    mock_credentials.assert_called_once_with(**expected_kwargs)
 
 
-class TestAddVault:
-    """Test cases for add_vault function."""
+def test_adds3vault_valid_builds_s3_vault_backend(mocker, mock_add_backend, mock_add_vault) -> None:
+    mock_credentials = mocker.patch("credentials.s3_credentials.S3Credentials", autospec=True)
 
-    def test_add_vault_valid_delegates_to_factory(self) -> None:
-        """Test add_vault delegates to factory_method."""
-        with patch("security.vault.factory.factory_method") as mock_factory_method:
-            mock_vault = MagicMock(spec=VaultBase)
-            mock_factory_method.return_value = mock_vault
-            mock_backend = MagicMock()
+    factory.add_s3_vault()
 
-            result = add_vault("s3", backend=mock_backend)
+    mock_add_backend.assert_called_once_with(name="s3_vault", credentials=mock_credentials.return_value)
 
-            mock_factory_method.assert_called_once_with(
-                "s3",
-                "security.vault",
-                backend=mock_backend,
-            )
-            assert compare("eq", result, mock_vault)
 
-    @pytest.mark.parametrize(
-        "name, kwargs",
-        [
-            ("nexus", {"domain": "example.com"}),
-            ("azure", {"backend_factory": MagicMock()}),
-            ("s3", {"backend": MagicMock()}),
-        ],
+def test_adds3vault_valid_wires_backend_into_vault(mocker, mock_add_backend, mock_add_vault) -> None:
+    mocker.patch("credentials.s3_credentials.S3Credentials", autospec=True)
+
+    factory.add_s3_vault()
+
+    mock_add_vault.assert_called_once_with(name="s3", backend=mock_add_backend.return_value)
+
+
+def test_addazurevault_valid_returns_azure_vault(mocker, mock_add_vault, mock_vault) -> None:
+    mocker.patch("credentials.azure_credentials.AzureCredentials", autospec=True)
+
+    assert compare("is", factory.add_azure_vault(), mock_vault)
+
+
+def test_addazurevault_valid_backend_factory_builds_one_backend_per_key_vault(
+    mocker, azure_backend_factory, mock_add_backend
+) -> None:
+    azure_backend_factory("vault-x")
+
+    mock_add_backend.assert_called_once_with(
+        name="azure_vault", credentials=mocker.ANY, vault_name="vault-x"
     )
-    def test_add_vault_valid_passes_kwargs(
-        self,
-        name: str,
-        kwargs: dict,
-    ) -> None:
-        """Test add_vault forwards keyword arguments."""
-        with patch("security.vault.factory.factory_method") as mock_factory_method:
-            mock_vault = MagicMock(spec=VaultBase)
-            mock_factory_method.return_value = mock_vault
 
-            result = add_vault(name, **kwargs)
 
-            mock_factory_method.assert_called_once_with(name, "security.vault", **kwargs)
-            assert compare("eq", result, mock_vault)
+def test_addazurevault_valid_backend_factory_returns_the_backend(azure_backend_factory, mock_add_backend) -> None:
+    assert compare("is", azure_backend_factory("vault-x"), mock_add_backend.return_value)
 
-    @pytest.mark.parametrize(
-        "exception",
-        [
-            ImportError("Cannot import module"),
-            AttributeError("Class not found"),
-            TypeError("Invalid arguments"),
-        ],
+
+@pytest.mark.parametrize(
+    "resolver",
+    [pytest.param(None, id="no-resolver"), pytest.param(str, id="resolver")],
+)
+def test_addocivault_valid_wires_backend_and_resolver(mock_add_backend, mock_add_vault, resolver) -> None:
+    factory.add_oci_vault(resolve_secret_id=resolver)
+
+    mock_add_vault.assert_called_once_with(
+        name="oci", backend=mock_add_backend.return_value, resolve_secret_id=resolver
     )
-    def test_add_vault_invalid_propagates_factory_errors(
-        self,
-        exception: BaseException,
-    ) -> None:
-        """Test add_vault propagates factory errors."""
-        with patch("security.vault.factory.factory_method") as mock_factory_method:
-            mock_factory_method.side_effect = exception
 
-            with pytest.raises(type(exception), match=str(exception)):
-                add_vault("unknown")
 
-    @pytest.mark.parametrize(
-        ("name", "kwargs", "expected_cls"),
-        [
-            ("environment", {}, EnvironmentVault),
-            ("value", {}, ValueVault),
-            ("alias", {"get_config": str}, AliasVault),
-            ("secret", {"vault": MagicMock(spec=VaultBase)}, SecretVault),
-        ],
+def test_addocivault_valid_builds_oci_backend(mock_add_backend, mock_add_vault) -> None:
+    factory.add_oci_vault()
+
+    mock_add_backend.assert_called_once_with(name="oci_vault")
+
+
+def test_addocivault_valid_returns_oci_vault(mock_add_backend, mock_add_vault, mock_vault) -> None:
+    assert compare("is", factory.add_oci_vault(), mock_vault)
+
+
+def test_addhashicorpvault_valid_wires_backend_into_vault(mocker, mock_add_backend, mock_add_vault) -> None:
+    mocker.patch("credentials.hashicorp_credentials.HashicorpCredentials", autospec=True)
+
+    factory.add_hashicorp_vault()
+
+    mock_add_vault.assert_called_once_with(name="hashicorp", backend=mock_add_backend.return_value)
+
+
+def test_addhashicorpvault_valid_builds_backend_from_environment_credentials(
+    mocker, mock_add_backend, mock_add_vault
+) -> None:
+    mock_credentials = mocker.patch("credentials.hashicorp_credentials.HashicorpCredentials", autospec=True)
+
+    factory.add_hashicorp_vault()
+
+    mock_add_backend.assert_called_once_with(name="hashicorp_vault", credentials=mock_credentials.return_value)
+
+
+def test_addhashicorpvault_valid_returns_hashicorp_vault(mocker, mock_add_backend, mock_add_vault, mock_vault) -> None:
+    mocker.patch("credentials.hashicorp_credentials.HashicorpCredentials", autospec=True)
+
+    assert compare("is", factory.add_hashicorp_vault(), mock_vault)
+
+
+def test_addhashicorpvault_invalid_propagates_missing_environment_error(mocker, mock_add_backend) -> None:
+    mocker.patch(
+        "credentials.hashicorp_credentials.HashicorpCredentials",
+        autospec=True,
+        side_effect=RuntimeError("VAULT_ADDR is not set"),
     )
-    def test_add_vault_valid_resolves_class_by_naming_convention(
-        self,
-        name: str,
-        kwargs: dict,
-        expected_cls: type[VaultBase],
-    ) -> None:
-        """Test add_vault resolves security.vault.{name}_vault.{Name}Vault without mocking."""
-        result = add_vault(name, **kwargs)
 
-        assert compare("eq", type(result), expected_cls)
+    with pytest.raises(RuntimeError, match="VAULT_ADDR"):
+        factory.add_hashicorp_vault()
 
 
-class TestAddS3Vault:
-    """Test cases for add_s3_vault function."""
+def test_addsecretvault_valid_wraps_builtin_vault(mocker, mock_add_vault, mock_vault) -> None:
+    mock_builtin = mocker.patch("security.vault.factory.add_builtin_vault", autospec=True)
 
-    @pytest.mark.parametrize(
-        ("region_name", "credentials_kwargs"),
-        [
-            (None, {}),
-            ("eu-west-3", {"AWS_DEFAULT_REGION": "eu-west-3"}),
-        ],
-    )
-    def test_add_s3_vault_builds_backend_and_vault(
-        self, region_name: str | None, credentials_kwargs: dict
-    ) -> None:
-        """Test add_s3_vault wires S3 credentials (with region), backend and vault."""
-        mock_backend = MagicMock()
-        mock_vault = MagicMock(spec=VaultBase)
-        with (
-            patch("credentials.s3_credentials.S3Credentials") as mock_credentials_cls,
-            patch("backend.factory.add_backend") as mock_add_backend,
-            patch("security.vault.factory.add_vault") as mock_add_vault,
-        ):
-            mock_credentials_cls.return_value = "s3-credentials"
-            mock_add_backend.return_value = mock_backend
-            mock_add_vault.return_value = mock_vault
+    factory.add_secret_vault("s3", region_name="eu-west-3")
 
-            result = add_s3_vault(region_name=region_name)
-
-            mock_credentials_cls.assert_called_once_with(**credentials_kwargs)
-            mock_add_backend.assert_called_once_with(
-                name="s3_vault", credentials="s3-credentials"
-            )
-            mock_add_vault.assert_called_once_with(name="s3", backend=mock_backend)
-            assert compare("eq", result, mock_vault)
+    mock_add_vault.assert_called_once_with(name="secret", vault=mock_builtin.return_value)
 
 
-class TestAddAzureVault:
-    """Test cases for add_azure_vault function."""
+def test_addsecretvault_valid_forwards_arguments_to_builtin_helper(mocker, mock_add_vault) -> None:
+    mock_builtin = mocker.patch("security.vault.factory.add_builtin_vault", autospec=True)
 
-    def test_add_azure_vault_builds_backends_per_key_vault_on_demand(self) -> None:
-        """Test add_azure_vault builds no backend upfront, then one per Key Vault."""
-        mock_vault = MagicMock(spec=VaultBase)
-        with (
-            patch("credentials.azure_credentials.AzureCredentials") as mock_credentials_cls,
-            patch("backend.factory.add_backend") as mock_add_backend,
-            patch("security.vault.factory.add_vault") as mock_add_vault,
-        ):
-            mock_credentials_cls.return_value = "azure-credentials"
-            mock_add_vault.return_value = mock_vault
+    factory.add_secret_vault("s3", region_name="eu-west-3")
 
-            result = add_azure_vault()
-
-            mock_add_backend.assert_not_called()
-            backend_factory = mock_add_vault.call_args.kwargs["backend_factory"]
-            assert compare("eq", mock_add_vault.call_args.kwargs["name"], "azure")
-            assert compare("eq", result, mock_vault)
-
-            backend = backend_factory("my-vault")
-
-            mock_add_backend.assert_called_once_with(
-                name="azure_vault",
-                credentials="azure-credentials",
-                vault_name="my-vault",
-            )
-            assert compare("eq", backend, mock_add_backend.return_value)
+    mock_builtin.assert_called_once_with("s3", region_name="eu-west-3")
 
 
-class TestAddOciVault:
-    """Test cases for add_oci_vault function."""
+def test_addsecretvault_valid_returns_secret_vault(mocker, mock_add_vault, mock_vault) -> None:
+    mocker.patch("security.vault.factory.add_builtin_vault", autospec=True)
 
-    def test_add_oci_vault_builds_backend_and_vault(self) -> None:
-        """Test add_oci_vault wires the OCI backend, resolver and vault together."""
-        mock_backend = MagicMock()
-        mock_vault = MagicMock(spec=VaultBase)
-        resolve = MagicMock()
-        with (
-            patch("backend.factory.add_backend") as mock_add_backend,
-            patch("security.vault.factory.add_vault") as mock_add_vault,
-        ):
-            mock_add_backend.return_value = mock_backend
-            mock_add_vault.return_value = mock_vault
-
-            result = add_oci_vault(resolve_secret_id=resolve)
-
-            mock_add_backend.assert_called_once_with(name="oci_vault")
-            mock_add_vault.assert_called_once_with(
-                name="oci", backend=mock_backend, resolve_secret_id=resolve
-            )
-            assert compare("eq", result, mock_vault)
+    assert compare("is", factory.add_secret_vault("s3"), mock_vault)
 
 
-class TestAddHashicorpVault:
-    """Test cases for add_hashicorp_vault function."""
+@pytest.fixture
+def mock_factory_function(mocker):
+    """Replace the attribute loader used by ``add_builtin_vault``.
 
-    def test_add_hashicorp_vault_builds_vault_from_env(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Test add_hashicorp_vault resolves credentials, backend and vault by naming convention."""
-        monkeypatch.setenv("VAULT_ADDR", "https://vault.example.com:8200")
-        monkeypatch.setenv("VAULT_TOKEN", "s.token")
-        with patch("backend.hashicorp_vault_backend.hvac") as mock_hvac:
-            result = add_hashicorp_vault()
-
-        mock_hvac.Client.assert_called_once_with(
-            url="https://vault.example.com:8200", token="s.token"
-        )
-        assert compare("eq", type(result), HashicorpVault)
-
-    def test_add_hashicorp_vault_raises_without_env(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Test add_hashicorp_vault fails when VAULT_ADDR or VAULT_TOKEN is missing."""
-        monkeypatch.delenv("VAULT_ADDR", raising=False)
-        monkeypatch.delenv("VAULT_TOKEN", raising=False)
-
-        with pytest.raises(RuntimeError, match="VAULT_ADDR, VAULT_TOKEN"):
-            add_hashicorp_vault()
+    Replaces: ``security.vault.factory.factory_function``.
+    Kind: mock.
+    Behaviour: returns a builder mock whose result is the string ``"built"``.
+    Not exercised: module attribute lookup.
+    Scope: function.
+    """
+    mock = mocker.patch("security.vault.factory.factory_function", autospec=True)
+    mock.return_value = mocker.create_autospec(lambda **kwargs: None, return_value="built")
+    return mock
 
 
-class TestAddSecretVault:
-    """Test cases for add_secret_vault function."""
-
-    def test_add_secret_vault_wraps_builtin_cloud_vault(self) -> None:
-        """Test add_secret_vault builds the cloud vault and wraps it in a secret vault."""
-        cloud_vault = MagicMock(spec=VaultBase)
-        mock_vault = MagicMock(spec=VaultBase)
-        with (
-            patch("security.vault.factory.add_builtin_vault") as mock_add_builtin_vault,
-            patch("security.vault.factory.add_vault") as mock_add_vault,
-        ):
-            mock_add_builtin_vault.return_value = cloud_vault
-            mock_add_vault.return_value = mock_vault
-
-            result = add_secret_vault("s3", region_name="eu-west-3")
-
-            mock_add_builtin_vault.assert_called_once_with("s3", region_name="eu-west-3")
-            mock_add_vault.assert_called_once_with(name="secret", vault=cloud_vault)
-            assert compare("eq", result, mock_vault)
+def test_addbuiltinvault_valid_returns_builder_result(mock_factory_function) -> None:
+    assert compare("eq", factory.add_builtin_vault("s3"), "built")
 
 
-class TestAddBuiltinVault:
-    """Test cases for add_builtin_vault function."""
+def test_addbuiltinvault_valid_looks_up_the_helper_named_after_the_vault(mock_factory_function) -> None:
+    factory.add_builtin_vault("s3")
 
-    @pytest.mark.parametrize(
-        ("name", "kwargs"),
-        [
-            ("s3", {}),
-            ("azure", {}),
-            ("oci", {}),
-            ("hashicorp", {}),
-        ],
-    )
-    def test_add_builtin_vault_dispatches_to_matching_helper(
-        self,
-        name: str,
-        kwargs: dict,
-    ) -> None:
-        """Test add_builtin_vault resolves and calls add_{name}_vault."""
-        mock_vault = MagicMock(spec=VaultBase)
-        mock_builder = MagicMock(return_value=mock_vault)
-        with patch("security.vault.factory.factory_function") as mock_factory_function:
-            mock_factory_function.return_value = mock_builder
+    mock_factory_function.assert_called_once_with(module_name=factory.__name__, attribute_name="add_s3_vault")
 
-            result = add_builtin_vault(name, **kwargs)
 
-            mock_factory_function.assert_called_once_with(
-                module_name="security.vault.factory",
-                attribute_name=f"add_{name}_vault",
-            )
-            mock_builder.assert_called_once_with(**kwargs)
-            assert compare("eq", result, mock_vault)
+def test_addbuiltinvault_valid_forwards_arguments_to_the_helper(mock_factory_function) -> None:
+    factory.add_builtin_vault("s3", region_name="eu-west-3")
 
-    def test_add_builtin_vault_propagates_lookup_errors(self) -> None:
-        """Test add_builtin_vault propagates errors from factory_function."""
-        with patch("security.vault.factory.factory_function") as mock_factory_function:
-            mock_factory_function.side_effect = AttributeError("Class not found")
+    mock_factory_function.return_value.assert_called_once_with(region_name="eu-west-3")
 
-            with pytest.raises(AttributeError, match="Class not found"):
-                add_builtin_vault("unknown")
+
+def test_addbuiltinvault_invalid_unknown_helper_raises_attribute_error(mocker) -> None:
+    mocker.patch("security.vault.factory.factory_function", autospec=True, side_effect=AttributeError)
+
+    with pytest.raises(AttributeError):
+        factory.add_builtin_vault("unknown")

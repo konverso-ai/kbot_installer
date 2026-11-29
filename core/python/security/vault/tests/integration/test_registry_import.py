@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 
-def test_importing_the_registry_loads_no_cloud_credentials():
+def test_registry_valid_import_loads_no_cloud_credentials():
     code = (
         "import sys, security.vault.registry; "
         "print(sorted(m for m in sys.modules if m.startswith(('credentials.', 'backend.factory'))))"
