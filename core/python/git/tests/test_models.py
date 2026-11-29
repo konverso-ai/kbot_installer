@@ -10,22 +10,6 @@ from utils.product import Product
 from utils.utils_for_unit_tests import compare
 
 
-@pytest.fixture
-def mock_product() -> Product:
-    """Provide a strict mock of a Product serializing to fixed strings.
-
-    Replaces: utils.product.Product (instance, spec_set).
-    Kind: mock.
-    Behaviour: ``to_toml()`` returns "toml", ``to_xml()`` returns "xml".
-    Not exercised: real product serialization.
-    Scope: function (mutable call records).
-    """
-    product = create_autospec(Product, spec_set=True, instance=True)
-    product.to_toml.return_value = "toml"
-    product.to_xml.return_value = "xml"
-    return product
-
-
 def _settings(json_value: str | dict) -> NonCallableMagicMock:
     settings = NonCallableMagicMock(spec_set=["to_conf", "to_json"])
     settings.to_conf.return_value = "conf"
@@ -44,7 +28,10 @@ def _repo(product: Product, settings: NonCallableMagicMock) -> GitRepo:
     )
 
 
-def test_gitrepo_valid_export_maps_files_to_contents(mock_product: Product) -> None:
+def test_gitrepo_valid_export_maps_files_to_contents() -> None:
+    mock_product = create_autospec(Product, spec_set=True, instance=True)
+    mock_product.to_toml.return_value = "toml"
+    mock_product.to_xml.return_value = "xml"
     repo = _repo(mock_product, _settings("{}"))
 
     assert compare(
