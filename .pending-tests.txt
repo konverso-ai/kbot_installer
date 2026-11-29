@@ -1,17 +1,2 @@
 # Modules and test files not yet compliant with the KB-16839 test rules (kbot AGENTS.md -> Testing & QA).
 # One repo-relative path per line. This list may only shrink: CI rejects added lines.
-core/python/service/checksum.py
-core/python/service/errors.py
-core/python/service/nexus_file.py
-core/python/service/nexus_files.py
-core/python/service/nexus_service.py
-core/python/service/tests/integration/test_nexus_download_and_extract.py
-core/python/workarea/rule_action.py
-core/python/workarea/rules_config.py
-core/python/workarea/utils.py
-core/python/workarea/workarea.py
-core/python/workarea/workarea_rule.py
-core/python/writer/__init__.py
-core/python/writer/base.py
-core/python/writer/factory.py
-core/python/writer/text_writer.py
