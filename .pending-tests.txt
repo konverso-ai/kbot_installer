@@ -9,16 +9,6 @@ core/python/cli/tests/integration/test_kbot_inst_04.py
 core/python/cli/tests/integration/test_kbot_inst_05.py
 core/python/cli/tests/integration/test_kbot_inst_06.py
 core/python/cli/tests/integration/test_kbot_inst_07.py
-core/python/interactivity/tests/test_admin_prompter.py
-core/python/interactivity/tests/test_base.py
-core/python/interactivity/tests/test_database_prompter.py
-core/python/interactivity/tests/test_http_prompter.py
-core/python/interactivity/tests/test_license_prompter.py
-core/python/interactivity/tests/test_redis_prompter.py
-core/python/publisher/__init__.py
-core/python/publisher/base.py
-core/python/publisher/bundle_publisher.py
-core/python/publisher/factory.py
 core/python/service/checksum.py
 core/python/service/errors.py
 core/python/service/nexus_file.py
