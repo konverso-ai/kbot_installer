@@ -28,11 +28,6 @@ core/python/downloadable/base.py
 core/python/downloadable/bundle_downloadable.py
 core/python/downloadable/factory.py
 core/python/downloadable/product_downloadable.py
-core/python/errors/base.py
-core/python/errors/kb0002.py
-core/python/errors/kb11111.py
-core/python/errors/llm00001.py
-core/python/errors/tests/test_error_codes.py
 core/python/git/auth_factory.py
 core/python/git/auth_protocol.py
 core/python/git/bootstrap.py
