@@ -308,7 +308,7 @@ Feature: KBOT-INST-01 Product download and listing
       - kbot (framework)
       """
 
-  @since-2026.01 @AC-KBOT-INST-01-25 @BR-39 @BR-40 @known-defect
+  @since-2026.01 @AC-KBOT-INST-01-25 @BR-39 @BR-40
   Scenario: Dependency tree hides redundant subtrees (BR-39, BR-40)
     Given the installer directory "/home/kbot/dev/installer" holds the product "kbot" of type "framework"
     And the installer directory "/home/kbot/dev/installer" holds the product "ithd" of type "solution" with parents "kbot"
@@ -321,7 +321,7 @@ Feature: KBOT-INST-01 Product download and listing
       └── kbot (already shown)
       """
 
-  @since-2026.01 @AC-KBOT-INST-01-26 @BR-41 @known-defect
+  @since-2026.01 @AC-KBOT-INST-01-26 @BR-41
   Scenario: Dependency tree with all subtrees (BR-41)
     Given the installer directory "/home/kbot/dev/installer" holds the product "kbot" of type "framework"
     And the installer directory "/home/kbot/dev/installer" holds the product "ithd" of type "solution" with parents "kbot"
