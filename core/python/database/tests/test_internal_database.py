@@ -9,41 +9,6 @@ from database.internal_database import InternalDatabase
 from utils.utils_for_unit_tests import compare
 
 
-@pytest.fixture
-def mock_prepare_steps(mocker, mock_cluster):
-    """Patch the role and database creation steps run by InternalDatabase.prepare.
-
-    Replaces: InternalDatabase._create_role_if_missing, InternalDatabase._create_database_if_missing.
-    Kind: mock.
-    Behaviour: both do nothing; exposed as ``.role`` and ``.database``.
-    Not exercised: role/database creation SQL.
-    Scope: function (call counts must not leak between tests).
-    """
-    return type(
-        "Steps",
-        (),
-        {
-            "role": mocker.patch.object(InternalDatabase, "_create_role_if_missing", autospec=True),
-            "database": mocker.patch.object(InternalDatabase, "_create_database_if_missing", autospec=True),
-        },
-    )
-
-
-@pytest.fixture
-def old_cluster(internal_settings):
-    """Create a PostgreSQL 11 data directory and return where it is moved on rebuild.
-
-    Replaces: nothing (writes under ``tmp_path``).
-    Kind: fake.
-    Behaviour: ``pg_data/PG_VERSION`` contains ``11``; returns the not yet existing ``data_pg11`` path.
-    Not exercised: real cluster contents.
-    Scope: function (files live under the per-test ``tmp_path``).
-    """
-    internal_settings.pg_data.mkdir(parents=True)
-    (internal_settings.pg_data / "PG_VERSION").write_text("11\n")
-    return internal_settings.pg_data.with_name("data_pg11")
-
-
 def test_prepare_valid_ensures_cluster_is_running(mock_prepare_steps, mock_cluster, internal_db, internal_settings) -> None:
     """Test prepare starts the cluster when needed."""
     internal_db.prepare()

@@ -37,26 +37,6 @@ from utils.utils_for_unit_tests import compare
 KBOT_REFERENCE = "YmU0NGU5ZDBmODFhODhkZjZmOGZhNzBlYmQzZjk1OGRlNTk2MzVlYTkwYTMwNzU5OTk3MjFlMmM4NGI5NjdhZSQAAQIDBAUGBwgJCgsMDQ4P"
 
 
-@pytest.fixture
-def mock_secrets(mocker):
-    """Patch the secrets generators used by database.utils.
-
-    Replaces: database.utils.secrets.token_urlsafe, database.utils.secrets.token_bytes.
-    Kind: stub.
-    Behaviour: ``token_urlsafe`` returns ``"generated"``, ``token_bytes`` returns ``bytes(range(16))``.
-    Not exercised: real randomness.
-    Scope: function (tests may override the returns).
-    """
-    return type(
-        "Secrets",
-        (),
-        {
-            "token_urlsafe": mocker.patch("database.utils.secrets.token_urlsafe", autospec=True, return_value="generated"),
-            "token_bytes": mocker.patch("database.utils.secrets.token_bytes", autospec=True, return_value=bytes(range(16))),
-        },
-    )
-
-
 @pytest.mark.parametrize(
     ("kwargs", "dbname"),
     [
@@ -177,21 +157,6 @@ def test_is_database_empty_valid_reflects_table_count(mock_utils_cursor, db_sett
     assert compare("is", is_database_empty(db_settings), expected)
 
 
-@pytest.fixture
-def schema_files(tmp_path):
-    """Create two schema files and return their paths.
-
-    Replaces: nothing (writes under ``tmp_path``).
-    Kind: fake.
-    Behaviour: returns ``[a.sql, b.sql]``, both existing and empty.
-    Not exercised: real schema content.
-    Scope: function (files live under the per-test ``tmp_path``).
-    """
-    paths = [tmp_path / "a.sql", tmp_path / "b.sql"]
-    [path.write_text("") for path in paths]
-    return paths
-
-
 def test_apply_schema_valid_executes_existing_files_in_order(
     mock_execute_sql_file, mock_ensure_version_table, mock_mark_version_applied, make_db_kwargs, schema_files
 ) -> None:
@@ -278,20 +243,6 @@ def test_upgrade_files_valid_returns_sorted_upgrade_files(make_db_kwargs, tmp_pa
 def test_version_from_upgrade_file_valid_strips_prefix_and_suffix(name, expected, tmp_path) -> None:
     """Test the version is the file stem without the upgrade_ prefix."""
     assert compare("eq", version_from_upgrade_file(tmp_path / name), expected)
-
-
-@pytest.fixture
-def upgrades_settings(make_db_kwargs, tmp_path):
-    """Provide settings whose upgrades directory holds upgrade_1.sql and upgrade_2.sql.
-
-    Replaces: nothing (writes under ``tmp_path``).
-    Kind: fake.
-    Behaviour: ``upgrades_dir`` contains the two empty upgrade files.
-    Not exercised: real upgrade SQL.
-    Scope: function (files live under the per-test ``tmp_path``).
-    """
-    [(tmp_path / name).write_text("") for name in ("upgrade_1.sql", "upgrade_2.sql")]
-    return DbSettings(**make_db_kwargs(upgrades_dir=tmp_path))
 
 
 def test_apply_missing_upgrades_valid_executes_only_missing_versions(
@@ -454,19 +405,6 @@ def test_safe_encrypt_valid_uses_a_new_salt_each_time(mock_secrets) -> None:
     mock_secrets.token_bytes.side_effect = [bytes(16), bytes(range(16))]
 
     assert compare("ne", safe_encrypt("K0nversOK!"), safe_encrypt("K0nversOK!"))
-
-
-@pytest.fixture
-def stub_safe_encrypt(mocker):
-    """Patch safe_encrypt as used by set_admin_password.
-
-    Replaces: database.utils.safe_encrypt.
-    Kind: stub.
-    Behaviour: returns ``"hashed"``.
-    Not exercised: the hashing algorithm.
-    Scope: function (call counts must not leak between tests).
-    """
-    return mocker.patch("database.utils.safe_encrypt", autospec=True, return_value="hashed")
 
 
 def test_set_admin_password_valid_stores_hashed_password_as_parameter(

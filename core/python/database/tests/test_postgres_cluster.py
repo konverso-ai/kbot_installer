@@ -15,34 +15,6 @@ def _listening(port: int, pid: int) -> SimpleNamespace:
     return SimpleNamespace(laddr=SimpleNamespace(port=port), status=psutil.CONN_LISTEN, pid=pid)
 
 
-@pytest.fixture
-def mock_net_connections(mocker):
-    """Patch psutil.net_connections as used by postgres_cluster.
-
-    Replaces: database.postgres_cluster.psutil.net_connections.
-    Kind: stub.
-    Behaviour: returns an empty list until configured by the test.
-    Not exercised: real socket table.
-    Scope: function (tests set the connections).
-    """
-    return mocker.patch("database.postgres_cluster.psutil.net_connections", autospec=True, return_value=[])
-
-
-@pytest.fixture
-def mock_socket(mocker):
-    """Patch socket.socket as used by postgres_cluster.
-
-    Replaces: database.postgres_cluster.socket.socket.
-    Kind: mock.
-    Behaviour: the socket is a context manager whose ``connect_ex`` returns 1 (refused).
-    Not exercised: real TCP connection.
-    Scope: function (call counts must not leak between tests).
-    """
-    patched = mocker.patch("database.postgres_cluster.socket.socket", autospec=True)
-    patched.return_value.__enter__.return_value.connect_ex.return_value = 1
-    return patched
-
-
 def test_is_initialized_valid_returns_true_when_pg_version_exists(internal_settings) -> None:
     """Test a data directory holding PG_VERSION is initialized."""
     internal_settings.pg_data.mkdir(parents=True)
@@ -352,25 +324,6 @@ def test_stop_valid_calls_pg_ctl_stop(mock_cluster_run, internal_settings) -> No
         [str(internal_settings.pg_bin / "pg_ctl"), "-D", str(internal_settings.pg_data), "--silent", "stop"],
         check=False,
     )
-
-
-@pytest.fixture
-def mock_ensure_steps(mocker):
-    """Patch the cluster steps called by ensure_running.
-
-    Replaces: database.postgres_cluster.{is_initialized, initdb, is_running, start}.
-    Kind: mock.
-    Behaviour: initialized and running by default; exposed as attributes of a namespace.
-    Not exercised: real cluster bootstrap.
-    Scope: function (call counts must not leak between tests).
-    """
-    patched = {
-        name: mocker.patch(f"database.postgres_cluster.{name}", autospec=True)
-        for name in ("is_initialized", "initdb", "is_running", "start")
-    }
-    patched["is_initialized"].return_value = True
-    patched["is_running"].return_value = True
-    return SimpleNamespace(**patched)
 
 
 def test_ensure_running_valid_initializes_when_missing(mock_ensure_steps, internal_settings) -> None:

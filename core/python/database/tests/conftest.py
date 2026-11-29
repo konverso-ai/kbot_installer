@@ -242,6 +242,68 @@ def mock_get_applied_version(mocker: MockerFixture):
     return mocker.patch("database.utils.get_applied_version", autospec=True, return_value=set())
 
 
+@pytest.fixture
+def mock_secrets(mocker):
+    """Patch the secrets generators used by database.utils.
+
+    Replaces: database.utils.secrets.token_urlsafe, database.utils.secrets.token_bytes.
+    Kind: stub.
+    Behaviour: ``token_urlsafe`` returns ``"generated"``, ``token_bytes`` returns ``bytes(range(16))``.
+    Not exercised: real randomness.
+    Scope: function (tests may override the returns).
+    """
+    return type(
+        "Secrets",
+        (),
+        {
+            "token_urlsafe": mocker.patch("database.utils.secrets.token_urlsafe", autospec=True, return_value="generated"),
+            "token_bytes": mocker.patch("database.utils.secrets.token_bytes", autospec=True, return_value=bytes(range(16))),
+        },
+    )
+
+
+@pytest.fixture
+def schema_files(tmp_path):
+    """Create two schema files and return their paths.
+
+    Replaces: nothing (writes under ``tmp_path``).
+    Kind: fake.
+    Behaviour: returns ``[a.sql, b.sql]``, both existing and empty.
+    Not exercised: real schema content.
+    Scope: function (files live under the per-test ``tmp_path``).
+    """
+    paths = [tmp_path / "a.sql", tmp_path / "b.sql"]
+    [path.write_text("") for path in paths]
+    return paths
+
+
+@pytest.fixture
+def upgrades_settings(make_db_kwargs, tmp_path):
+    """Provide settings whose upgrades directory holds upgrade_1.sql and upgrade_2.sql.
+
+    Replaces: nothing (writes under ``tmp_path``).
+    Kind: fake.
+    Behaviour: ``upgrades_dir`` contains the two empty upgrade files.
+    Not exercised: real upgrade SQL.
+    Scope: function (files live under the per-test ``tmp_path``).
+    """
+    [(tmp_path / name).write_text("") for name in ("upgrade_1.sql", "upgrade_2.sql")]
+    return DbSettings(**make_db_kwargs(upgrades_dir=tmp_path))
+
+
+@pytest.fixture
+def stub_safe_encrypt(mocker):
+    """Patch safe_encrypt as used by set_admin_password.
+
+    Replaces: database.utils.safe_encrypt.
+    Kind: stub.
+    Behaviour: returns ``"hashed"``.
+    Not exercised: the hashing algorithm.
+    Scope: function (call counts must not leak between tests).
+    """
+    return mocker.patch("database.utils.safe_encrypt", autospec=True, return_value="hashed")
+
+
 # --- external_database ---
 
 
@@ -396,6 +458,41 @@ def mock_prepare(mocker: MockerFixture):
     return mocker.patch.object(InternalDatabase, "prepare", autospec=True)
 
 
+@pytest.fixture
+def mock_prepare_steps(mocker, mock_cluster):
+    """Patch the role and database creation steps run by InternalDatabase.prepare.
+
+    Replaces: InternalDatabase._create_role_if_missing, InternalDatabase._create_database_if_missing.
+    Kind: mock.
+    Behaviour: both do nothing; exposed as ``.role`` and ``.database``.
+    Not exercised: role/database creation SQL.
+    Scope: function (call counts must not leak between tests).
+    """
+    return type(
+        "Steps",
+        (),
+        {
+            "role": mocker.patch.object(InternalDatabase, "_create_role_if_missing", autospec=True),
+            "database": mocker.patch.object(InternalDatabase, "_create_database_if_missing", autospec=True),
+        },
+    )
+
+
+@pytest.fixture
+def old_cluster(internal_settings):
+    """Create a PostgreSQL 11 data directory and return where it is moved on rebuild.
+
+    Replaces: nothing (writes under ``tmp_path``).
+    Kind: fake.
+    Behaviour: ``pg_data/PG_VERSION`` contains ``11``; returns the not yet existing ``data_pg11`` path.
+    Not exercised: real cluster contents.
+    Scope: function (files live under the per-test ``tmp_path``).
+    """
+    internal_settings.pg_data.mkdir(parents=True)
+    (internal_settings.pg_data / "PG_VERSION").write_text("11\n")
+    return internal_settings.pg_data.with_name("data_pg11")
+
+
 # --- postgres_cluster ---
 
 
@@ -440,6 +537,53 @@ def mock_port_in_use(mocker: MockerFixture):
     Scope: function (tests set the answer).
     """
     return mocker.patch("database.postgres_cluster._port_in_use", autospec=True, return_value=False)
+
+
+@pytest.fixture
+def mock_net_connections(mocker):
+    """Patch psutil.net_connections as used by postgres_cluster.
+
+    Replaces: database.postgres_cluster.psutil.net_connections.
+    Kind: stub.
+    Behaviour: returns an empty list until configured by the test.
+    Not exercised: real socket table.
+    Scope: function (tests set the connections).
+    """
+    return mocker.patch("database.postgres_cluster.psutil.net_connections", autospec=True, return_value=[])
+
+
+@pytest.fixture
+def mock_socket(mocker):
+    """Patch socket.socket as used by postgres_cluster.
+
+    Replaces: database.postgres_cluster.socket.socket.
+    Kind: mock.
+    Behaviour: the socket is a context manager whose ``connect_ex`` returns 1 (refused).
+    Not exercised: real TCP connection.
+    Scope: function (call counts must not leak between tests).
+    """
+    patched = mocker.patch("database.postgres_cluster.socket.socket", autospec=True)
+    patched.return_value.__enter__.return_value.connect_ex.return_value = 1
+    return patched
+
+
+@pytest.fixture
+def mock_ensure_steps(mocker):
+    """Patch the cluster steps called by ensure_running.
+
+    Replaces: database.postgres_cluster.{is_initialized, initdb, is_running, start}.
+    Kind: mock.
+    Behaviour: initialized and running by default; exposed as attributes of a namespace.
+    Not exercised: real cluster bootstrap.
+    Scope: function (call counts must not leak between tests).
+    """
+    patched = {
+        name: mocker.patch(f"database.postgres_cluster.{name}", autospec=True)
+        for name in ("is_initialized", "initdb", "is_running", "start")
+    }
+    patched["is_initialized"].return_value = True
+    patched["is_running"].return_value = True
+    return SimpleNamespace(**patched)
 
 
 # --- factory ---

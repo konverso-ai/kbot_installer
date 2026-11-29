@@ -1,31 +1,14 @@
 """Tests for s3_storage_backend module."""
 
-import pytest
-
 from backend.s3_storage_backend import S3StorageBackend
-from credentials.s3_credentials import S3Credentials
 from utils.utils_for_unit_tests import compare
 
 
-@pytest.fixture
-def credentials(monkeypatch: pytest.MonkeyPatch) -> S3Credentials:
-    """Provide S3 connection config with small, non-default pool and retry values.
-
-    Replaces: nothing (sets AWS_DEFAULT_REGION through monkeypatch).
-    Kind: data.
-    Behaviour: region eu-west-3, no endpoint, pool 5, retries 2.
-    Not exercised: boto3 default credential chain.
-    Scope: function (environment is restored after each test).
-    """
-    monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-west-3")
-    return S3Credentials(max_pool_connections=5, retry_max_attempts=2)
-
-
 def test_s3storagebackend_valid_builds_config_from_pool_and_retry_settings(
-    mock_s3_boto3_client, mock_s3_config, credentials
+    mock_s3_boto3_client, mock_s3_config, s3_credentials
 ) -> None:
     """Test the botocore Config receives the pool size and retry settings."""
-    S3StorageBackend(credentials)
+    S3StorageBackend(s3_credentials)
 
     mock_s3_config.assert_called_once_with(
         max_pool_connections=5,
@@ -34,10 +17,10 @@ def test_s3storagebackend_valid_builds_config_from_pool_and_retry_settings(
 
 
 def test_s3storagebackend_valid_builds_client_with_region_endpoint_and_config(
-    mock_s3_boto3_client, mock_s3_config, credentials
+    mock_s3_boto3_client, mock_s3_config, s3_credentials
 ) -> None:
     """Test the boto3 client receives the service, region, endpoint and Config."""
-    S3StorageBackend(credentials)
+    S3StorageBackend(s3_credentials)
 
     mock_s3_boto3_client.assert_called_once_with(
         "s3",
@@ -48,9 +31,9 @@ def test_s3storagebackend_valid_builds_client_with_region_endpoint_and_config(
 
 
 def test_get_client_valid_returns_built_client(
-    mock_s3_boto3_client, mock_s3_config, credentials
+    mock_s3_boto3_client, mock_s3_config, s3_credentials
 ) -> None:
     """Test get_client returns the boto3 client built at construction."""
-    backend = S3StorageBackend(credentials)
+    backend = S3StorageBackend(s3_credentials)
 
     assert compare("is", backend.get_client(), mock_s3_boto3_client.return_value)

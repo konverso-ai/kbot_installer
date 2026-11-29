@@ -8,6 +8,7 @@ from pytest_mock import MockerFixture
 from backend.base import BackendBase
 from credentials.azure_credentials import AzureCredentials
 from credentials.oci_credentials import OciCredentials
+from credentials.s3_credentials import S3Credentials
 
 # --- shared ---
 
@@ -150,6 +151,23 @@ def mock_vaults_client(mocker: MockerFixture):
     return mocker.patch("backend.oci_vault_backend.oci.vault.VaultsClient", autospec=True)
 
 
+# --- s3 credentials (s3_storage_backend, s3_vault_backend) ---
+
+
+@pytest.fixture
+def s3_credentials(monkeypatch: pytest.MonkeyPatch) -> S3Credentials:
+    """Provide S3 connection config with small, non-default pool and retry values.
+
+    Replaces: nothing (sets AWS_DEFAULT_REGION through monkeypatch).
+    Kind: data.
+    Behaviour: region eu-west-3, no endpoint, pool 5, retries 2.
+    Not exercised: boto3 default credential chain.
+    Scope: function (environment is restored after each test).
+    """
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-west-3")
+    return S3Credentials(max_pool_connections=5, retry_max_attempts=2)
+
+
 # --- s3_storage_backend ---
 
 
@@ -222,6 +240,34 @@ def mock_hvac_client(mocker: MockerFixture):
     Scope: function (call counts must not leak between tests).
     """
     return mocker.patch("backend.hashicorp_vault_backend.hvac.Client", autospec=True)
+
+
+@pytest.fixture
+def vault_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Set the Vault address and token environment variables.
+
+    Replaces: nothing (sets VAULT_ADDR and VAULT_TOKEN through monkeypatch).
+    Kind: data.
+    Behaviour: HashicorpCredentials() resolves a full address and token.
+    Not exercised: real Vault server.
+    Scope: function (environment is restored after each test).
+    """
+    monkeypatch.setenv("VAULT_ADDR", "https://vault.example.com:8200")
+    monkeypatch.setenv("VAULT_TOKEN", "s.token")
+
+
+@pytest.fixture
+def no_vault_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Remove the Vault address and token environment variables.
+
+    Replaces: nothing (deletes VAULT_ADDR and VAULT_TOKEN through monkeypatch).
+    Kind: data.
+    Behaviour: HashicorpCredentials() has no address and no token.
+    Not exercised: real Vault server.
+    Scope: function (environment is restored after each test).
+    """
+    monkeypatch.delenv("VAULT_ADDR", raising=False)
+    monkeypatch.delenv("VAULT_TOKEN", raising=False)
 
 
 # --- factory ---

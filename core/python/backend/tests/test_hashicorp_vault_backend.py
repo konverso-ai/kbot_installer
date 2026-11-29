@@ -9,34 +9,6 @@ from credentials.hashicorp_credentials import HashicorpCredentials
 from utils.utils_for_unit_tests import compare
 
 
-@pytest.fixture
-def vault_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Set the Vault address and token environment variables.
-
-    Replaces: nothing (sets VAULT_ADDR and VAULT_TOKEN through monkeypatch).
-    Kind: data.
-    Behaviour: HashicorpCredentials() resolves a full address and token.
-    Not exercised: real Vault server.
-    Scope: function (environment is restored after each test).
-    """
-    monkeypatch.setenv("VAULT_ADDR", "https://vault.example.com:8200")
-    monkeypatch.setenv("VAULT_TOKEN", "s.token")
-
-
-@pytest.fixture
-def no_vault_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Remove the Vault address and token environment variables.
-
-    Replaces: nothing (deletes VAULT_ADDR and VAULT_TOKEN through monkeypatch).
-    Kind: data.
-    Behaviour: HashicorpCredentials() has no address and no token.
-    Not exercised: real Vault server.
-    Scope: function (environment is restored after each test).
-    """
-    monkeypatch.delenv("VAULT_ADDR", raising=False)
-    monkeypatch.delenv("VAULT_TOKEN", raising=False)
-
-
 def test_hashicorpvaultbackend_valid_builds_client_from_address_and_token(
     vault_env, mock_hvac_client
 ) -> None:

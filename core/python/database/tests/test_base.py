@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from database.base import DbSettings, ExternalDbSettings, InternalDbSettings
+from database.base import DbSettings, InternalDbSettings
 from utils.utils_for_unit_tests import compare
 
 
