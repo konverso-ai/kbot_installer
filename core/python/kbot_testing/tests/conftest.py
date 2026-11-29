@@ -86,7 +86,7 @@ def compliant_test() -> str:
 def gate_project(make_tree: Callable[[Mapping[str, str]], Path], monkeypatch: pytest.MonkeyPatch) -> Path:
     """Provide a repository with modules ``pkg/a.py`` and ``pkg/b.py`` and their test files, as current directory.
 
-    Replaces: the current working directory (monkeypatch.chdir).
+    Replaces: the current working directory (monkeypatch.chdir) and COVERAGE_FILE (unset).
     Kind: data.
     Behaviour: each module has a ``def`` line (line 1) and a function body line (line 2); coverage reads its
     configuration (source ``pkg``, tests omitted) from the project's pyproject.toml.
@@ -113,6 +113,7 @@ def gate_project(make_tree: Callable[[Mapping[str, str]], Path], monkeypatch: py
         }
     )
     monkeypatch.chdir(root)
+    monkeypatch.delenv("COVERAGE_FILE", raising=False)
     return root
 
 

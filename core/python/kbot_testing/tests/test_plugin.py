@@ -46,6 +46,12 @@ from utils.utils_for_unit_tests import compare
             "assertion helper assert_ok() is forbidden",
             id="assertion-helper",
         ),
+        pytest.param(
+            "import pytest\n\n@pytest.fixture\ndef value():\n    return 1\n\n"
+            "def test_value_valid_is_one(value):\n    assert value\n",
+            "value: fixtures belong in tests/conftest.py",
+            id="fixture-in-test-file",
+        ),
     ],
 )
 def test_pytest_collection_modifyitems_invalid_reports_rule(strict_project, test_source, expected) -> None:

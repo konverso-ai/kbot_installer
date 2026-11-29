@@ -121,10 +121,24 @@ def pytest_sessionstart(session: pytest.Session) -> None:
 
 
 def _callee(node: ast.Call) -> str:
-    func = node.func
-    if isinstance(func, ast.Attribute):
-        return func.attr
-    return func.id if isinstance(func, ast.Name) else ""
+    return _dotted_tail(node.func)
+
+
+def _dotted_tail(node: ast.expr) -> str:
+    if isinstance(node, ast.Call):
+        return _dotted_tail(node.func)
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return node.id if isinstance(node, ast.Name) else ""
+
+
+def _fixtures_defined_in(path: Path) -> list[str]:
+    return [
+        node.name
+        for node in ast.parse(path.read_bytes(), filename=str(path)).body
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+        and any(_dotted_tail(decorator) == "fixture" for decorator in node.decorator_list)
+    ]
 
 
 def check_test_function(function: Callable[..., object], name: str) -> list[str]:
@@ -186,6 +200,10 @@ def _module_violations(module: pytest.Module, collected: list[pytest.Item | pyte
     errors = []
     if not integration and target is None:
         errors.append(f"unit test file maps to no module (expected {candidate_module(rel)})")
+    errors.extend(
+        f"{name}: fixtures belong in tests/conftest.py (one section per module)"
+        for name in _fixtures_defined_in(module.path)
+    )
     checked: set[object] = set()
     for node in collected:
         if isinstance(node, pytest.Class):
