@@ -5,22 +5,13 @@ Only the Dulwich network calls are patched: the auth object is the real one.
 
 from pathlib import Path
 
-import pytest
 from dulwich.client import LsRemoteResult
 from pytest_mock import MockerFixture
 
-from auth.ssh.factory import add_ssh_auth
 from git.versioner.dulwich_versioner import DulwichVersioner
 from utils.utils_for_unit_tests import compare
 
 URL = "git@github.com:test/repo.git"
-
-
-@pytest.fixture
-def agent_auth(monkeypatch: pytest.MonkeyPatch):
-    """Build a real SSH auth that goes through an agent socket."""
-    monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/ssh-agent")
-    return add_ssh_auth("ssh", username="git", use_agent=True)
 
 
 def test_clone_valid_ssh_agent_auth_passes_remote_kwargs(

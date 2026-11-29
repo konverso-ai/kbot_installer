@@ -17,41 +17,10 @@ from utils.utils_for_unit_tests import compare
 AUTHOR = b"Tester <tester@example.com>"
 
 
-@pytest.fixture
-def versioner() -> DulwichVersioner:
-    """Create a DulwichVersioner without authentication."""
-    return DulwichVersioner()
-
-
 def _commit_all(repo: Repo, message: bytes) -> bytes:
     """Stage everything and commit."""
     porcelain.add(repo, paths=".")
     return porcelain.commit(repo, message=message, author=AUTHOR, committer=AUTHOR)
-
-
-@pytest.fixture
-def upstream(tmp_path: Path) -> Path:
-    """Create the upstream repository with an initial commit on master."""
-    path = tmp_path / "upstream"
-    path.mkdir()
-    (path / "conf").mkdir()
-    (path / "a.txt").write_text("a1")
-    (path / "gone.txt").write_text("gone")
-    (path / "conf" / "app.conf").write_text("c1")
-    with porcelain.init(str(path)) as repo:
-        _commit_all(repo, b"initial")
-        repo.refs[b"refs/heads/master"] = repo.head()
-    return path
-
-
-@pytest.fixture
-def clone(tmp_path: Path, upstream: Path) -> Path:
-    """Clone the upstream repository locally."""
-    path = tmp_path / "clone"
-    with porcelain.clone(str(upstream), str(path), branch=b"master") as repo:
-        repo.refs[b"refs/heads/master"] = repo.head()
-        repo.refs.set_symbolic_ref(b"HEAD", b"refs/heads/master")
-    return path
 
 
 def _push_upstream_changes(upstream: Path) -> None:
@@ -64,13 +33,6 @@ def _push_upstream_changes(upstream: Path) -> None:
     with Repo(str(upstream)) as repo:
         _commit_all(repo, b"upstream changes")
         repo.refs[b"refs/heads/master"] = repo.head()
-
-
-@pytest.fixture
-def pulled(versioner: DulwichVersioner, upstream: Path, clone: Path) -> PullResult:
-    """Pull the upstream changes into the clone and return the result."""
-    _push_upstream_changes(upstream)
-    return versioner.pull(clone, "master")
 
 
 def test_pull_valid_reports_added_files(pulled: PullResult) -> None:

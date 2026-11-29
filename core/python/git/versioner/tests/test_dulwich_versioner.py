@@ -332,25 +332,6 @@ def test_describehead_invalid_unborn_head_raises(versioner: DulwichVersioner, st
         versioner.describe_head("/r")
 
 
-@pytest.fixture
-def make_tag(mocker: MockerFixture):
-    """Build an annotated tag mock pointing at a given commit id.
-
-    Replaces: dulwich.objects.Tag (instance).
-    Kind: data.
-    Behaviour: ``object`` is ``(Commit, commit_id)``.
-    Not exercised: real tag parsing.
-    Scope: function (cheap factory).
-    """
-
-    def _make(commit_id: bytes):
-        tag = mocker.create_autospec(Tag, instance=True)
-        tag.object = (None, commit_id)
-        return tag
-
-    return _make
-
-
 @pytest.mark.parametrize(
     "tags, target, annotated, expected",
     [
@@ -361,36 +342,25 @@ def make_tag(mocker: MockerFixture):
     ],
 )
 def test_tagpointingat_valid_resolves_tag_to_commit(
-    mock_porcelain, mock_repo, make_tag, tags: list, target: bytes, annotated: bool, expected: str | None
+    mocker: MockerFixture, mock_porcelain, mock_repo, tags: list, target: bytes, annotated: bool, expected: str | None
 ) -> None:
+    tag = mocker.create_autospec(Tag, instance=True)
+    tag.object = (None, b"sha")
     mock_porcelain.tag_list.return_value = tags
     mock_repo.refs.__getitem__.return_value = target
-    mock_repo.__getitem__.return_value = make_tag(b"sha") if annotated else object()
+    mock_repo.__getitem__.return_value = tag if annotated else object()
     assert compare("eq", DulwichVersioner._tag_pointing_at(mock_repo, b"sha"), expected)
 
 
 # --- read_file ---
 
 
-@pytest.fixture
-def mock_blob(mocker: MockerFixture, mock_repo):
-    """Make ``mock_repo[blob_id]`` return a blob holding ``b"data"``.
-
-    Replaces: dulwich.objects.Blob (instance).
-    Kind: stub.
-    Behaviour: ``data`` is ``b"data"``.
-    Not exercised: real object storage.
-    Scope: function (cheap).
-    """
+def test_readfile_valid_returns_blob_content(
+    mocker: MockerFixture, versioner: DulwichVersioner, stub_repository, mock_repo
+) -> None:
     blob = mocker.create_autospec(Blob, instance=True)
     blob.data = b"data"
     mock_repo.__getitem__.return_value = blob
-    return blob
-
-
-def test_readfile_valid_returns_blob_content(
-    mocker: MockerFixture, versioner: DulwichVersioner, stub_repository, mock_blob
-) -> None:
     mocker.patch(f"{MODULE}.parse_commit", autospec=True)
     mocker.patch(f"{MODULE}.tree_lookup_path", autospec=True, return_value=(0, b"blob"))
     assert compare("eq", versioner.read_file("/r", "a.txt"), b"data")
@@ -668,23 +638,6 @@ def test_unstage_valid_restores_paths_held_by_head(
     mock_porcelain.restore.assert_called_once_with(mock_repo, paths=["a.txt"], staged=True, worktree=False)
 
 
-@pytest.fixture
-def mock_index(mocker: MockerFixture, mock_repo):
-    """Provide a strict mock of the repository index, returned by ``mock_repo.open_index``.
-
-    Replaces: dulwich.index.Index (instance).
-    Kind: mock.
-    Behaviour: entries can be deleted and written; nothing is stored.
-    Not exercised: real index file handling.
-    Scope: function (call history is asserted per test).
-    """
-    from dulwich.index import Index
-
-    index = mocker.create_autospec(Index, spec_set=True, instance=True)
-    mock_repo.open_index.return_value = index
-    return index
-
-
 def test_unstage_valid_drops_added_paths_from_the_index(
     mocker: MockerFixture, versioner: DulwichVersioner, stub_repository, mock_porcelain, mock_index
 ) -> None:
@@ -837,24 +790,6 @@ def test_fetch_invalid_raises_versioner_error(
 
 
 # --- pull ---
-
-
-@pytest.fixture
-def pullable(mock_repo, mock_porcelain):
-    """Set ``mock_repo`` up for a pull of ``origin/main`` onto the checked-out ``main``.
-
-    Replaces: nothing (configures ``mock_repo`` and ``mock_porcelain``).
-    Kind: stub.
-    Behaviour: the remote branch exists, HEAD is on ``main`` at ``b"old"`` then ``b"new"``,
-        and the merge reports no conflict.
-    Not exercised: the real fetch and merge.
-    Scope: function (mutable mocks).
-    """
-    mock_repo.get_refs.return_value = {b"refs/remotes/origin/main": b"x"}
-    mock_repo.refs.follow.return_value = ([b"HEAD", b"refs/heads/main"], b"old")
-    mock_repo.head.side_effect = [b"old", b"new"]
-    mock_porcelain.merge.return_value = (None, [])
-    return mock_repo
 
 
 def test_pull_valid_returns_the_pull_result(
@@ -1117,19 +1052,6 @@ def test_ensurecleanclonetarget_invalid_leftover_directory_raises(
         versioner._ensure_clean_clone_target(tmp_path / "target")
 
 
-@pytest.fixture
-def stub_clean_target(mocker: MockerFixture):
-    """Skip the clone target cleanup.
-
-    Replaces: git.versioner.dulwich_versioner.DulwichVersioner._ensure_clean_clone_target.
-    Kind: stub.
-    Behaviour: does nothing.
-    Not exercised: removal of an existing target.
-    Scope: function (patch undone at teardown).
-    """
-    return mocker.patch.object(DulwichVersioner, "_ensure_clean_clone_target", autospec=True)
-
-
 def test_clone_valid_returns_the_cloned_repository(
     versioner: DulwichVersioner, stub_clean_target, mock_porcelain, tmp_path: Path
 ) -> None:
@@ -1364,25 +1286,6 @@ def test_stash_invalid_wraps_dulwich_error(
     mocker.patch.object(DulwichVersioner, "_has_working_tree_changes", side_effect=error)
     with pytest.raises(VersionerError, match="Failed to stash"):
         versioner.stash("/r")
-
-
-@pytest.fixture
-def mock_pull_steps(mocker: MockerFixture):
-    """Mock the stash, pull and stash-restore steps used by ``safe_pull``.
-
-    Replaces: DulwichVersioner.stash, DulwichVersioner.pull, DulwichVersioner._apply_stash_at.
-    Kind: mock.
-    Behaviour: ``stash`` returns True, ``pull`` returns ``PullResult(new_commit_id="n")``.
-    Not exercised: real stashing, fetching and merging.
-    Scope: function (call history is asserted per test).
-    """
-    steps = mocker.MagicMock()
-    steps.stash = mocker.patch.object(DulwichVersioner, "stash", autospec=True, return_value=True)
-    steps.pull = mocker.patch.object(
-        DulwichVersioner, "pull", autospec=True, return_value=PullResult(new_commit_id="n")
-    )
-    steps.apply = mocker.patch.object(DulwichVersioner, "_apply_stash_at", autospec=True)
-    return steps
 
 
 def test_safepull_valid_returns_the_pull_result(versioner: DulwichVersioner, mock_pull_steps) -> None:

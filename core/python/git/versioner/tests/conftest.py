@@ -5,7 +5,6 @@ from collections.abc import Callable
 import pytest
 from dulwich.ignore import IgnoreFilterManager
 from dulwich.index import Index
-from dulwich.objects import Blob, Tag
 from dulwich.refs import RefsContainer
 from dulwich.repo import Repo
 from pytest_mock import MockerFixture
@@ -13,6 +12,7 @@ from pytest_mock import MockerFixture
 from git.auth_protocol import GitAuthProtocol
 from git.versioner.base import VersionerBase
 from git.versioner.dulwich_versioner import DulwichVersioner
+from git.versioner.pull_result import PullResult
 from git.versioner.str_repr_mixin import StrReprMixin
 
 
@@ -192,39 +192,6 @@ def mock_add_credentials(mocker: MockerFixture):
 
 
 @pytest.fixture
-def make_tag(mocker: MockerFixture):
-    """Build an annotated tag mock pointing at a given commit id.
-
-    Replaces: dulwich.objects.Tag (instance).
-    Kind: data.
-    Behaviour: ``object`` is ``(Commit, commit_id)``.
-    Not exercised: real tag parsing.
-    Scope: function (cheap factory).
-    """
-
-    def _make(commit_id: bytes):
-        tag = mocker.create_autospec(Tag, instance=True)
-        tag.object = (None, commit_id)
-        return tag
-
-    return _make
-
-@pytest.fixture
-def mock_blob(mocker: MockerFixture, mock_repo):
-    """Make ``mock_repo[blob_id]`` return a blob holding ``b"data"``.
-
-    Replaces: dulwich.objects.Blob (instance).
-    Kind: stub.
-    Behaviour: ``data`` is ``b"data"``.
-    Not exercised: real object storage.
-    Scope: function (cheap).
-    """
-    blob = mocker.create_autospec(Blob, instance=True)
-    blob.data = b"data"
-    mock_repo.__getitem__.return_value = blob
-    return blob
-
-@pytest.fixture
 def mock_index(mocker: MockerFixture, mock_repo):
     """Provide a strict mock of the repository index, returned by ``mock_repo.open_index``.
 
@@ -237,6 +204,7 @@ def mock_index(mocker: MockerFixture, mock_repo):
     index = mocker.create_autospec(Index, spec_set=True, instance=True)
     mock_repo.open_index.return_value = index
     return index
+
 
 @pytest.fixture
 def pullable(mock_repo, mock_porcelain):
@@ -255,6 +223,7 @@ def pullable(mock_repo, mock_porcelain):
     mock_porcelain.merge.return_value = (None, [])
     return mock_repo
 
+
 @pytest.fixture
 def stub_clean_target(mocker: MockerFixture):
     """Skip the clone target cleanup.
@@ -266,6 +235,7 @@ def stub_clean_target(mocker: MockerFixture):
     Scope: function (patch undone at teardown).
     """
     return mocker.patch.object(DulwichVersioner, "_ensure_clean_clone_target", autospec=True)
+
 
 @pytest.fixture
 def mock_pull_steps(mocker: MockerFixture):
