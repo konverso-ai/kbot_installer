@@ -1,435 +1,538 @@
 """Tests for database.internal_database module."""
 
-from pathlib import Path
-from unittest.mock import MagicMock, patch
+import contextlib
 
 import pytest
 
 from database import postgres_cluster
-from database.base import InternalDbSettings
 from database.internal_database import InternalDatabase
 from utils.utils_for_unit_tests import compare
 
 
 @pytest.fixture
-def settings(tmp_path: Path) -> InternalDbSettings:
-    return InternalDbSettings(
-        database="db",
-        user="user",
-        password="password",
-        psql_path=tmp_path / "pg" / "bin" / "psql",
-        schema_paths=[tmp_path / "schema.sql"],
-        pg_dir=tmp_path / "pg",
-        pg_data=tmp_path / "pg" / "data",
-        log_path=tmp_path / "pg" / "logs" / "postgres.log",
-        admin_password="admin",
+def mock_prepare_steps(mocker, mock_cluster):
+    """Patch the role and database creation steps run by InternalDatabase.prepare.
+
+    Replaces: InternalDatabase._create_role_if_missing, InternalDatabase._create_database_if_missing.
+    Kind: mock.
+    Behaviour: both do nothing; exposed as ``.role`` and ``.database``.
+    Not exercised: role/database creation SQL.
+    Scope: function (call counts must not leak between tests).
+    """
+    return type(
+        "Steps",
+        (),
+        {
+            "role": mocker.patch.object(InternalDatabase, "_create_role_if_missing", autospec=True),
+            "database": mocker.patch.object(InternalDatabase, "_create_database_if_missing", autospec=True),
+        },
     )
 
 
 @pytest.fixture
-def db(settings: InternalDbSettings) -> InternalDatabase:
-    return InternalDatabase(settings)
-
-
-@pytest.fixture
-def mock_conn() -> MagicMock:
-    with patch("database.internal_database.psycopg.connect") as mock_connect:
-        conn = MagicMock()
-        cur = MagicMock()
-        conn.cursor.return_value.__enter__.return_value = cur
-        mock_connect.return_value.__enter__.return_value = conn
-        yield conn
-
-
-class TestPrepare:
-    """Test cases for InternalDatabase.prepare."""
-
-    def test_prepare_valid_bootstraps_cluster_role_and_database(
-        self, db: InternalDatabase, settings: InternalDbSettings
-    ) -> None:
-        with (
-            patch("database.internal_database.postgres_cluster.ensure_running") as mock_run,
-            patch.object(db, "_create_role_if_missing") as mock_role,
-            patch.object(db, "_create_database_if_missing") as mock_database,
-        ):
-            db.prepare()
-
-            mock_run.assert_called_once_with(settings)
-            mock_role.assert_called_once_with()
-            mock_database.assert_called_once_with()
-
-
-class TestRebuildFromBackup:
-    """Test cases for InternalDatabase.rebuild_from_backup."""
-
-    @pytest.fixture
-    def old_cluster(self, settings: InternalDbSettings) -> Path:
-        settings.pg_data.mkdir(parents=True)
-        (settings.pg_data / "PG_VERSION").write_text("11\n")
-        return settings.pg_data.with_name("data_pg11")
-
-    def test_rebuildfrombackup_valid_moves_data_then_recreates_and_loads_backup(
-        self, db: InternalDatabase, settings: InternalDbSettings, old_cluster: Path, tmp_path: Path
-    ) -> None:
-        backup = tmp_path / "backup.sql"
-        manager = MagicMock()
-        manager.prepare.side_effect = lambda: manager.data_moved(
-            not settings.pg_data.exists() and (old_cluster / "PG_VERSION").is_file()
-        )
-        with (
-            patch("database.internal_database.postgres_cluster.is_running", return_value=False),
-            patch("database.internal_database.postgres_cluster.stop", manager.stop),
-            patch("database.internal_database.drop_owned_objects", manager.drop_owned_objects),
-            patch("database.internal_database.execute_sql_file", manager.execute_sql_file),
-            patch.object(db, "prepare", manager.prepare),
-        ):
-            db.rebuild_from_backup(backup, old_cluster)
-
-        assert [name for name, _, _ in manager.mock_calls] == [
-            "prepare",
-            "data_moved",
-            "drop_owned_objects",
-            "execute_sql_file",
-            "stop",
-        ]
-        manager.data_moved.assert_called_once_with(True)  # noqa: FBT003
-        manager.execute_sql_file.assert_called_once_with(settings, backup)
-
-    def test_rebuildfrombackup_invalid_stops_new_server_when_loading_fails(
-        self, db: InternalDatabase, old_cluster: Path, tmp_path: Path
-    ) -> None:
-        with (
-            patch("database.internal_database.postgres_cluster.is_running", return_value=False),
-            patch("database.internal_database.postgres_cluster.stop") as mock_stop,
-            patch("database.internal_database.drop_owned_objects"),
-            patch("database.internal_database.execute_sql_file", side_effect=RuntimeError("bad dump")),
-            patch.object(db, "prepare"),
-            pytest.raises(RuntimeError, match="bad dump"),
-        ):
-            db.rebuild_from_backup(tmp_path / "backup.sql", old_cluster)
-
-        mock_stop.assert_called_once()
-        assert (old_cluster / "PG_VERSION").is_file()
-
-    def test_rebuildfrombackup_invalid_refuses_running_server(
-        self, db: InternalDatabase, settings: InternalDbSettings, old_cluster: Path, tmp_path: Path
-    ) -> None:
-        with (
-            patch("database.internal_database.postgres_cluster.is_running", return_value=True),
-            patch.object(db, "prepare") as mock_prepare,
-            pytest.raises(postgres_cluster.PostgresClusterError, match="still running"),
-        ):
-            db.rebuild_from_backup(tmp_path / "backup.sql", old_cluster)
-
-        mock_prepare.assert_not_called()
-        assert (settings.pg_data / "PG_VERSION").is_file()
-
-    def test_rebuildfrombackup_invalid_refuses_existing_destination(
-        self, db: InternalDatabase, settings: InternalDbSettings, old_cluster: Path, tmp_path: Path
-    ) -> None:
-        old_cluster.mkdir()
-        with (
-            patch("database.internal_database.postgres_cluster.is_running", return_value=False),
-            patch.object(db, "prepare") as mock_prepare,
-            pytest.raises(FileExistsError),
-        ):
-            db.rebuild_from_backup(tmp_path / "backup.sql", old_cluster)
-
-        mock_prepare.assert_not_called()
-        assert (settings.pg_data / "PG_VERSION").is_file()
+def old_cluster(internal_settings):
+    """Create a PostgreSQL 11 data directory and return where it is moved on rebuild.
 
+    Replaces: nothing (writes under ``tmp_path``).
+    Kind: fake.
+    Behaviour: ``pg_data/PG_VERSION`` contains ``11``; returns the not yet existing ``data_pg11`` path.
+    Not exercised: real cluster contents.
+    Scope: function (files live under the per-test ``tmp_path``).
+    """
+    internal_settings.pg_data.mkdir(parents=True)
+    (internal_settings.pg_data / "PG_VERSION").write_text("11\n")
+    return internal_settings.pg_data.with_name("data_pg11")
 
-class TestCheckConnection:
-    """Test cases for InternalDatabase.check_connection."""
 
-    def test_checkconnection_valid_opens_and_closes_connection(
-        self, db: InternalDatabase, settings: InternalDbSettings
-    ) -> None:
-        with patch("database.internal_database.connect") as mock_connect:
-            db.check_connection()
+def test_prepare_valid_ensures_cluster_is_running(mock_prepare_steps, mock_cluster, internal_db, internal_settings) -> None:
+    """Test prepare starts the cluster when needed."""
+    internal_db.prepare()
 
-            mock_connect.assert_called_once_with(settings)
-            mock_connect.return_value.__enter__.assert_called_once()
-            mock_connect.return_value.__exit__.assert_called_once()
+    mock_cluster.ensure_running.assert_called_once_with(internal_settings)
 
-
-class TestInitialize:
-    """Test cases for InternalDatabase.initialize."""
 
-    def test_initialize_valid_applies_schema_when_empty(self, db: InternalDatabase) -> None:
-        with (
-            patch("database.internal_database.is_database_empty", return_value=True),
-            patch("database.internal_database.apply_schema") as mock_apply_schema,
-        ):
-            db.initialize()
+def test_prepare_valid_creates_role(mock_prepare_steps, internal_db) -> None:
+    """Test prepare creates the application role."""
+    internal_db.prepare()
 
-            mock_apply_schema.assert_called_once()
-
-    def test_initialize_valid_skips_schema_when_not_empty(self, db: InternalDatabase) -> None:
-        with (
-            patch("database.internal_database.is_database_empty", return_value=False),
-            patch("database.internal_database.apply_schema") as mock_apply_schema,
-        ):
-            db.initialize()
+    mock_prepare_steps.role.assert_called_once_with(internal_db)
 
-            mock_apply_schema.assert_not_called()
-
-
-class TestUpgrade:
-    """Test cases for InternalDatabase.upgrade."""
-
-    def test_upgrade_valid_applies_upgrades_when_not_empty(
-        self, db: InternalDatabase
-    ) -> None:
-        with (
-            patch("database.internal_database.is_database_empty", return_value=False),
-            patch("database.internal_database.apply_missing_upgrades") as mock_upgrade,
-        ):
-            db.upgrade()
-
-            mock_upgrade.assert_called_once()
-
-    def test_upgrade_valid_skips_upgrades_when_empty(self, db: InternalDatabase) -> None:
-        with (
-            patch("database.internal_database.is_database_empty", return_value=True),
-            patch("database.internal_database.apply_missing_upgrades") as mock_upgrade,
-        ):
-            db.upgrade()
-
-            mock_upgrade.assert_not_called()
-
-
-class TestAdminConnect:
-    """Test cases for InternalDatabase._admin_connect."""
-
-    def test_adminconnect_valid_connects_to_admin_database_by_default(
-        self, db: InternalDatabase, settings: InternalDbSettings
-    ) -> None:
-        with patch("database.internal_database.psycopg.connect") as mock_connect:
-            db._admin_connect()
-
-            mock_connect.assert_called_once_with(
-                host=settings.host,
-                port=settings.port,
-                dbname=settings.admin_database,
-                user=settings.admin_user,
-                password=settings.admin_password,
-            )
-            assert compare("eq", mock_connect.return_value.autocommit, True)  # noqa: FBT003
-
-    def test_adminconnect_valid_connects_to_given_database_when_specified(
-        self, db: InternalDatabase
-    ) -> None:
-        with patch("database.internal_database.psycopg.connect") as mock_connect:
-            db._admin_connect(database="other")
-
-            assert compare("eq", mock_connect.call_args.kwargs["dbname"], "other")
-
-
-class TestCreateRoleIfMissing:
-    """Test cases for InternalDatabase._create_role_if_missing."""
-
-    def test_createroleifmissing_valid_skips_creation_when_exists(
-        self, db: InternalDatabase, mock_conn: MagicMock
-    ) -> None:
-        cur = mock_conn.cursor.return_value.__enter__.return_value
-        cur.fetchone.return_value = (1,)
-
-        db._create_role_if_missing()
-
-        assert compare("eq", cur.execute.call_count, 1)
-
-    def test_createroleifmissing_valid_creates_role_when_missing(
-        self, db: InternalDatabase, mock_conn: MagicMock, settings: InternalDbSettings
-    ) -> None:
-        cur = mock_conn.cursor.return_value.__enter__.return_value
-        cur.fetchone.return_value = None
-
-        db._create_role_if_missing()
-
-        assert compare("eq", cur.execute.call_count, 2)
-        create_call = cur.execute.call_args_list[1]
-        create_sql = str(create_call.args[0])
-        assert compare("eq", len(create_call.args), 1)
-        assert compare("in", settings.user, create_sql)
-        assert compare("in", settings.password, create_sql)
-
-
-class TestCreateDatabaseIfMissing:
-    """Test cases for InternalDatabase._create_database_if_missing."""
-
-    def test_createdatabaseifmissing_valid_connects_with_admin_credentials(
-        self, db: InternalDatabase, settings: InternalDbSettings
-    ) -> None:
-        with patch("database.internal_database.psycopg.connect") as mock_connect:
-            conn = MagicMock()
-            cur = MagicMock()
-            cur.fetchone.return_value = (1,)
-            conn.cursor.return_value.__enter__.return_value = cur
-            mock_connect.return_value.__enter__.return_value = conn
-
-            db._create_database_if_missing()
-
-            mock_connect.assert_called_once_with(
-                host=settings.host,
-                port=settings.port,
-                dbname=settings.admin_database,
-                user=settings.admin_user,
-                password=settings.admin_password,
-            )
-
-    def test_createdatabaseifmissing_valid_skips_creation_when_exists(
-        self, db: InternalDatabase, mock_conn: MagicMock
-    ) -> None:
-        cur = mock_conn.cursor.return_value.__enter__.return_value
-        cur.fetchone.return_value = (1,)
-
-        with patch.object(db, "_configure_new_database") as mock_configure:
-            db._create_database_if_missing()
-
-            assert compare("eq", cur.execute.call_count, 1)
-            mock_configure.assert_not_called()
-
-    def test_createdatabaseifmissing_valid_creates_database_when_missing(
-        self, db: InternalDatabase, mock_conn: MagicMock, settings: InternalDbSettings
-    ) -> None:
-        cur = mock_conn.cursor.return_value.__enter__.return_value
-        cur.fetchone.return_value = None
-
-        with patch.object(db, "_configure_new_database") as mock_configure:
-            db._create_database_if_missing()
-
-            assert compare("eq", cur.execute.call_count, 2)
-            create_sql = str(cur.execute.call_args_list[1].args[0])
-            assert compare("in", settings.database, create_sql)
-            assert compare("in", settings.template, create_sql)
-            assert compare("in", settings.user, create_sql)
-            mock_configure.assert_called_once_with()
-
-
-class TestConfigureNewDatabase:
-    """Test cases for InternalDatabase._configure_new_database."""
-
-    def test_configurenewdatabase_valid_sets_schema_owner_only_by_default(
-        self, db: InternalDatabase, mock_conn: MagicMock, settings: InternalDbSettings
-    ) -> None:
-        cur = mock_conn.cursor.return_value.__enter__.return_value
-
-        db._configure_new_database()
-
-        assert compare("eq", cur.execute.call_count, 1)
-        owner_sql = str(cur.execute.call_args_list[0].args[0])
-        assert compare("in", settings.user, owner_sql)
-
-    def test_configurenewdatabase_valid_sets_max_connections_when_configured(
-        self, db: InternalDatabase, mock_conn: MagicMock, settings: InternalDbSettings
-    ) -> None:
-        settings.max_connections = 512
-        cur = mock_conn.cursor.return_value.__enter__.return_value
-
-        db._configure_new_database()
-
-        assert compare("eq", cur.execute.call_count, 2)
-        max_conn_call = cur.execute.call_args_list[1]
-        max_conn_sql = str(max_conn_call.args[0])
-        assert compare("eq", len(max_conn_call.args), 1)
-        assert compare("in", "max_connections", max_conn_sql)
-        assert compare("in", "512", max_conn_sql)
-
-
-class TestBackup:
-    """Test cases for InternalDatabase.backup."""
-
-    def test_backup_valid_dumps_running_server(
-        self, db: InternalDatabase, settings: InternalDbSettings, tmp_path: Path
-    ) -> None:
-        with (
-            patch("database.internal_database.postgres_cluster.is_initialized", return_value=True),
-            patch("database.internal_database.postgres_cluster.is_running", return_value=True),
-            patch("database.internal_database.postgres_cluster.start") as mock_start,
-            patch("database.internal_database.dump_database") as mock_dump,
-        ):
-            assert compare("eq", db.backup(tmp_path / "dump.sql"), True)
-
-        mock_start.assert_not_called()
-        mock_dump.assert_called_once_with(settings, tmp_path / "dump.sql")
-
-    def test_backup_valid_starts_stopped_server_before_dumping(
-        self, db: InternalDatabase, settings: InternalDbSettings, tmp_path: Path
-    ) -> None:
-        with (
-            patch("database.internal_database.postgres_cluster.is_initialized", return_value=True),
-            patch("database.internal_database.postgres_cluster.is_running", return_value=False),
-            patch("database.internal_database.postgres_cluster.start") as mock_start,
-            patch("database.internal_database.dump_database") as mock_dump,
-        ):
-            db.backup(tmp_path / "dump.sql")
-
-        mock_start.assert_called_once_with(settings)
-        mock_dump.assert_called_once_with(settings, tmp_path / "dump.sql")
-
-    def test_backup_valid_returns_false_without_cluster(self, db: InternalDatabase, tmp_path: Path) -> None:
-        with (
-            patch("database.internal_database.postgres_cluster.is_initialized", return_value=False),
-            patch("database.internal_database.postgres_cluster.start") as mock_start,
-            patch("database.internal_database.dump_database") as mock_dump,
-        ):
-            assert compare("eq", db.backup(tmp_path / "dump.sql"), False)
-
-        mock_start.assert_not_called()
-        mock_dump.assert_not_called()
-
-
-class TestDestroy:
-    """Test cases for InternalDatabase.destroy."""
-
-    def test_destroy_valid_stops_running_server_and_deletes_data(
-        self, db: InternalDatabase, settings: InternalDbSettings
-    ) -> None:
-        settings.pg_data.mkdir(parents=True)
-        with (
-            patch("database.internal_database.postgres_cluster.is_initialized", return_value=True),
-            patch("database.internal_database.postgres_cluster.is_running", side_effect=[True, False]),
-            patch("database.internal_database.postgres_cluster.stop") as mock_stop,
-        ):
-            db.destroy()
-
-        mock_stop.assert_called_once_with(settings)
-        assert compare("not", settings.pg_data.exists())
-
-    def test_destroy_valid_deletes_data_without_stopping_idle_server(
-        self, db: InternalDatabase, settings: InternalDbSettings
-    ) -> None:
-        settings.pg_data.mkdir(parents=True)
-        with (
-            patch("database.internal_database.postgres_cluster.is_initialized", return_value=True),
-            patch("database.internal_database.postgres_cluster.is_running", return_value=False),
-            patch("database.internal_database.postgres_cluster.stop") as mock_stop,
-        ):
-            db.destroy()
-
-        mock_stop.assert_not_called()
-        assert compare("not", settings.pg_data.exists())
-
-    def test_destroy_valid_does_nothing_without_cluster(self, db: InternalDatabase) -> None:
-        with (
-            patch("database.internal_database.postgres_cluster.is_initialized", return_value=False),
-            patch("database.internal_database.postgres_cluster.stop") as mock_stop,
-        ):
-            db.destroy()
-
-        mock_stop.assert_not_called()
-
-    def test_destroy_invalid_keeps_data_when_server_does_not_stop(
-        self, db: InternalDatabase, settings: InternalDbSettings
-    ) -> None:
-        settings.pg_data.mkdir(parents=True)
-        with (
-            patch("database.internal_database.postgres_cluster.is_initialized", return_value=True),
-            patch("database.internal_database.postgres_cluster.is_running", return_value=True),
-            patch("database.internal_database.postgres_cluster.stop"),
-            pytest.raises(postgres_cluster.PostgresClusterError, match="still running"),
-        ):
-            db.destroy()
-
-        assert compare("eq", settings.pg_data.exists(), True)
+
+def test_prepare_valid_creates_database(mock_prepare_steps, internal_db) -> None:
+    """Test prepare creates the application database."""
+    internal_db.prepare()
+
+    mock_prepare_steps.database.assert_called_once_with(internal_db)
+
+
+def test_check_connection_valid_connects_with_settings(mock_internal_utils, internal_db, internal_settings) -> None:
+    """Test check_connection opens a connection with the settings."""
+    internal_db.check_connection()
+
+    mock_internal_utils.connect.assert_called_once_with(internal_settings)
+
+
+def test_check_connection_valid_closes_connection(mock_internal_utils, internal_db) -> None:
+    """Test check_connection leaves the connection context."""
+    internal_db.check_connection()
+
+    mock_internal_utils.connect.return_value.__exit__.assert_called_once()
+
+
+def test_initialize_valid_applies_schema_when_empty(mock_internal_utils, internal_db, internal_settings) -> None:
+    """Test initialize applies the schema to an empty database."""
+    mock_internal_utils.is_database_empty.return_value = True
+
+    internal_db.initialize()
+
+    mock_internal_utils.apply_schema.assert_called_once_with(internal_settings)
+
+
+def test_initialize_valid_skips_schema_when_not_empty(mock_internal_utils, internal_db) -> None:
+    """Test initialize leaves a populated database untouched."""
+    internal_db.initialize()
+
+    mock_internal_utils.apply_schema.assert_not_called()
+
+
+def test_upgrade_valid_applies_upgrades_when_not_empty(mock_internal_utils, internal_db, internal_settings) -> None:
+    """Test upgrade applies missing upgrades to a populated database."""
+    internal_db.upgrade()
+
+    mock_internal_utils.apply_missing_upgrades.assert_called_once_with(internal_settings)
+
+
+def test_upgrade_valid_skips_upgrades_when_empty(mock_internal_utils, internal_db) -> None:
+    """Test upgrade applies nothing to an empty database."""
+    mock_internal_utils.is_database_empty.return_value = True
+
+    internal_db.upgrade()
+
+    mock_internal_utils.apply_missing_upgrades.assert_not_called()
+
+
+def test_backup_valid_dumps_running_server(
+    mock_cluster, mock_internal_utils, internal_db, internal_settings, tmp_path
+) -> None:
+    """Test backup dumps the database into the given file."""
+    internal_db.backup(tmp_path / "dump.sql")
+
+    mock_internal_utils.dump_database.assert_called_once_with(internal_settings, tmp_path / "dump.sql")
+
+
+def test_backup_valid_returns_true_when_dumped(mock_cluster, mock_internal_utils, internal_db, tmp_path) -> None:
+    """Test backup reports a dump was made."""
+    assert compare("is", internal_db.backup(tmp_path / "dump.sql"), True)  # noqa: FBT003
+
+
+def test_backup_valid_does_not_start_running_server(
+    mock_cluster, mock_internal_utils, internal_db, tmp_path
+) -> None:
+    """Test backup leaves a running server alone."""
+    internal_db.backup(tmp_path / "dump.sql")
+
+    mock_cluster.start.assert_not_called()
+
+
+def test_backup_valid_starts_stopped_server(
+    mock_cluster, mock_internal_utils, internal_db, internal_settings, tmp_path
+) -> None:
+    """Test backup starts a stopped server before dumping."""
+    mock_cluster.is_running.return_value = False
+
+    internal_db.backup(tmp_path / "dump.sql")
+
+    mock_cluster.start.assert_called_once_with(internal_settings)
+
+
+def test_backup_valid_returns_false_without_cluster(
+    mock_cluster, mock_internal_utils, internal_db, tmp_path
+) -> None:
+    """Test backup reports nothing to back up when the cluster was never initialized."""
+    mock_cluster.is_initialized.return_value = False
+
+    assert compare("is", internal_db.backup(tmp_path / "dump.sql"), False)  # noqa: FBT003
+
+
+def test_backup_valid_does_not_dump_without_cluster(
+    mock_cluster, mock_internal_utils, internal_db, tmp_path
+) -> None:
+    """Test backup dumps nothing when the cluster was never initialized."""
+    mock_cluster.is_initialized.return_value = False
+
+    internal_db.backup(tmp_path / "dump.sql")
+
+    mock_internal_utils.dump_database.assert_not_called()
+
+
+def test_destroy_valid_stops_running_server(mock_cluster, internal_db, internal_settings) -> None:
+    """Test destroy stops a running server."""
+    mock_cluster.is_running.side_effect = [True, False]
+
+    internal_db.destroy()
+
+    mock_cluster.stop.assert_called_once_with(internal_settings)
+
+
+@pytest.mark.parametrize(
+    ("initialized", "running"),
+    [
+        pytest.param(True, False, id="idle-cluster"),
+        pytest.param(False, False, id="no-cluster"),
+    ],
+)
+def test_destroy_valid_does_not_stop_idle_or_missing_cluster(
+    mock_cluster, internal_db, initialized, running
+) -> None:
+    """Test destroy does not stop a server that is not running."""
+    mock_cluster.is_initialized.return_value = initialized
+    mock_cluster.is_running.return_value = running
+
+    internal_db.destroy()
+
+    mock_cluster.stop.assert_not_called()
+
+
+def test_destroy_valid_deletes_data_directory(mock_cluster, internal_db, internal_settings) -> None:
+    """Test destroy deletes the data directory once the server is stopped."""
+    internal_settings.pg_data.mkdir(parents=True)
+    mock_cluster.is_running.side_effect = [True, False]
+
+    internal_db.destroy()
+
+    assert compare("is", internal_settings.pg_data.exists(), False)  # noqa: FBT003
+
+
+def test_destroy_invalid_raises_when_server_does_not_stop(mock_cluster, internal_db, internal_settings) -> None:
+    """Test destroy raises when the server is still running after stop."""
+    internal_settings.pg_data.mkdir(parents=True)
+
+    with pytest.raises(postgres_cluster.PostgresClusterError, match="still running"):
+        internal_db.destroy()
+
+
+def test_destroy_invalid_keeps_data_when_server_does_not_stop(mock_cluster, internal_db, internal_settings) -> None:
+    """Test destroy keeps the data directory when the server is still running."""
+    internal_settings.pg_data.mkdir(parents=True)
+
+    with contextlib.suppress(postgres_cluster.PostgresClusterError):
+        internal_db.destroy()
+
+    assert compare("is", internal_settings.pg_data.exists(), True)  # noqa: FBT003
+
+
+def test_data_major_version_valid_returns_cluster_version(mock_cluster, internal_db) -> None:
+    """Test data_major_version returns the version read from the data directory."""
+    mock_cluster.data_major_version.return_value = "11"
+
+    assert compare("eq", internal_db.data_major_version(), "11")
+
+
+def test_data_major_version_valid_passes_settings(mock_cluster, internal_db, internal_settings) -> None:
+    """Test data_major_version asks the cluster module about its own settings."""
+    internal_db.data_major_version()
+
+    mock_cluster.data_major_version.assert_called_once_with(internal_settings)
+
+
+def test_rebuild_from_backup_valid_moves_data_before_prepare(
+    mock_cluster, mock_internal_utils, mock_prepare, internal_db, internal_settings, old_cluster, tmp_path
+) -> None:
+    """Test the old data directory is moved away before the new cluster is prepared."""
+    mock_cluster.is_running.return_value = False
+    seen = []
+    mock_prepare.side_effect = lambda _self: seen.append(not internal_settings.pg_data.exists())
+
+    internal_db.rebuild_from_backup(tmp_path / "backup.sql", old_cluster)
+
+    assert compare("eq", seen, [True])
+
+
+def test_rebuild_from_backup_valid_keeps_previous_data(
+    mock_cluster, mock_internal_utils, mock_prepare, internal_db, old_cluster, tmp_path
+) -> None:
+    """Test the old data directory is kept at the given location."""
+    mock_cluster.is_running.return_value = False
+
+    internal_db.rebuild_from_backup(tmp_path / "backup.sql", old_cluster)
+
+    assert compare("is", (old_cluster / "PG_VERSION").is_file(), True)  # noqa: FBT003
+
+
+def test_rebuild_from_backup_valid_drops_owned_objects(
+    mock_cluster, mock_internal_utils, mock_prepare, internal_db, internal_settings, old_cluster, tmp_path
+) -> None:
+    """Test the objects created by the new cluster are dropped before the load."""
+    mock_cluster.is_running.return_value = False
+
+    internal_db.rebuild_from_backup(tmp_path / "backup.sql", old_cluster)
+
+    mock_internal_utils.drop_owned_objects.assert_called_once_with(internal_settings)
+
+
+def test_rebuild_from_backup_valid_loads_backup(
+    mock_cluster, mock_internal_utils, mock_prepare, internal_db, internal_settings, old_cluster, tmp_path
+) -> None:
+    """Test the backup file is executed against the new database."""
+    mock_cluster.is_running.return_value = False
+
+    internal_db.rebuild_from_backup(tmp_path / "backup.sql", old_cluster)
+
+    mock_internal_utils.execute_sql_file.assert_called_once_with(internal_settings, tmp_path / "backup.sql")
+
+
+def test_rebuild_from_backup_valid_stops_server_at_the_end(
+    mock_cluster, mock_internal_utils, mock_prepare, internal_db, internal_settings, old_cluster, tmp_path
+) -> None:
+    """Test the server is stopped after a successful rebuild."""
+    mock_cluster.is_running.return_value = False
+
+    internal_db.rebuild_from_backup(tmp_path / "backup.sql", old_cluster)
+
+    mock_cluster.stop.assert_called_once_with(internal_settings)
+
+
+def test_rebuild_from_backup_valid_runs_steps_in_order(
+    mock_cluster, mock_internal_utils, mock_prepare, internal_db, old_cluster, tmp_path
+) -> None:
+    """Test prepare, drop, load and stop run in this order."""
+    mock_cluster.is_running.return_value = False
+    order = []
+    mock_prepare.side_effect = lambda _self: order.append("prepare")
+    mock_internal_utils.drop_owned_objects.side_effect = lambda _settings: order.append("drop")
+    mock_internal_utils.execute_sql_file.side_effect = lambda _settings, _path: order.append("load")
+    mock_cluster.stop.side_effect = lambda _settings: order.append("stop")
+
+    internal_db.rebuild_from_backup(tmp_path / "backup.sql", old_cluster)
+
+    assert compare("eq", order, ["prepare", "drop", "load", "stop"])
+
+
+def test_rebuild_from_backup_invalid_propagates_load_failure(
+    mock_cluster, mock_internal_utils, mock_prepare, internal_db, old_cluster, tmp_path
+) -> None:
+    """Test a failing load raises its error."""
+    mock_cluster.is_running.return_value = False
+    mock_internal_utils.execute_sql_file.side_effect = RuntimeError("bad dump")
+
+    with pytest.raises(RuntimeError, match="bad dump"):
+        internal_db.rebuild_from_backup(tmp_path / "backup.sql", old_cluster)
+
+
+def test_rebuild_from_backup_invalid_stops_new_server_when_load_fails(
+    mock_cluster, mock_internal_utils, mock_prepare, internal_db, old_cluster, tmp_path
+) -> None:
+    """Test the new server is stopped even when the load fails."""
+    mock_cluster.is_running.return_value = False
+    mock_internal_utils.execute_sql_file.side_effect = RuntimeError("bad dump")
+
+    with contextlib.suppress(RuntimeError):
+        internal_db.rebuild_from_backup(tmp_path / "backup.sql", old_cluster)
+
+    mock_cluster.stop.assert_called_once()
+
+
+def test_rebuild_from_backup_invalid_refuses_running_server(
+    mock_cluster, mock_prepare, internal_db, old_cluster, tmp_path
+) -> None:
+    """Test a running server of the current data directory raises PostgresClusterError."""
+    with pytest.raises(postgres_cluster.PostgresClusterError, match="still running"):
+        internal_db.rebuild_from_backup(tmp_path / "backup.sql", old_cluster)
+
+
+def test_rebuild_from_backup_invalid_does_not_prepare_when_server_running(
+    mock_cluster, mock_prepare, internal_db, old_cluster, tmp_path
+) -> None:
+    """Test nothing is rebuilt when the server is running."""
+    with contextlib.suppress(postgres_cluster.PostgresClusterError):
+        internal_db.rebuild_from_backup(tmp_path / "backup.sql", old_cluster)
+
+    mock_prepare.assert_not_called()
+
+
+def test_rebuild_from_backup_invalid_refuses_existing_destination(
+    mock_cluster, mock_prepare, internal_db, old_cluster, tmp_path
+) -> None:
+    """Test an existing destination raises FileExistsError."""
+    mock_cluster.is_running.return_value = False
+    old_cluster.mkdir()
+
+    with pytest.raises(FileExistsError):
+        internal_db.rebuild_from_backup(tmp_path / "backup.sql", old_cluster)
+
+
+def test_rebuild_from_backup_invalid_keeps_current_data_when_destination_exists(
+    mock_cluster, mock_prepare, internal_db, internal_settings, old_cluster, tmp_path
+) -> None:
+    """Test the current data directory stays in place when the destination exists."""
+    mock_cluster.is_running.return_value = False
+    old_cluster.mkdir()
+
+    with contextlib.suppress(FileExistsError):
+        internal_db.rebuild_from_backup(tmp_path / "backup.sql", old_cluster)
+
+    assert compare("is", (internal_settings.pg_data / "PG_VERSION").is_file(), True)  # noqa: FBT003
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "dbname"),
+    [
+        pytest.param({}, "postgres", id="admin-database"),
+        pytest.param({"database": "other"}, "other", id="given-database"),
+    ],
+)
+def test_admin_connect_valid_connects_with_admin_credentials(
+    mock_psycopg_connect, internal_db, internal_settings, kwargs, dbname
+) -> None:
+    """Test the admin connection uses the admin credentials and the requested database."""
+    internal_db._admin_connect(**kwargs)  # noqa: SLF001
+
+    mock_psycopg_connect.assert_called_once_with(
+        host=internal_settings.host,
+        port=internal_settings.port,
+        dbname=dbname,
+        user=internal_settings.admin_user,
+        password=internal_settings.admin_password,
+    )
+
+
+def test_admin_connect_valid_enables_autocommit(mock_psycopg_connect, internal_db) -> None:
+    """Test the admin connection is autocommit."""
+    connection = internal_db._admin_connect()  # noqa: SLF001
+
+    assert compare("is", connection.autocommit, True)  # noqa: FBT003
+
+
+def test_admin_connect_valid_returns_connection(mock_psycopg_connect, internal_db) -> None:
+    """Test the admin connection is the one opened by psycopg."""
+    assert compare("is", internal_db._admin_connect(), mock_psycopg_connect.return_value)  # noqa: SLF001
+
+
+def test_create_role_if_missing_valid_looks_up_role(mock_admin_cursor, internal_db, internal_settings) -> None:
+    """Test the role lookup is parameterized by the user name."""
+    mock_admin_cursor.fetchone.return_value = (1,)
+
+    internal_db._create_role_if_missing()  # noqa: SLF001
+
+    mock_admin_cursor.execute.assert_called_once_with(
+        "SELECT 1 FROM pg_roles WHERE rolname = %s", (internal_settings.user,)
+    )
+
+
+def test_create_role_if_missing_valid_creates_role_when_missing(mock_admin_cursor, internal_db) -> None:
+    """Test a missing role is created with a second statement."""
+    mock_admin_cursor.fetchone.return_value = None
+
+    internal_db._create_role_if_missing()  # noqa: SLF001
+
+    assert compare("eq", mock_admin_cursor.execute.call_count, 2)
+
+
+@pytest.mark.parametrize("expected", ["user", "password"])
+def test_create_role_if_missing_valid_create_statement_contains(mock_admin_cursor, internal_db, expected) -> None:
+    """Test the CREATE ROLE statement carries the role name and password."""
+    mock_admin_cursor.fetchone.return_value = None
+
+    internal_db._create_role_if_missing()  # noqa: SLF001
+
+    assert compare("in", expected, str(mock_admin_cursor.execute.call_args_list[1].args[0]))
+
+
+def test_create_database_if_missing_valid_uses_admin_connection(
+    mock_admin_connect, mock_admin_cursor, internal_db
+) -> None:
+    """Test the lookup runs on the default admin connection."""
+    mock_admin_cursor.fetchone.return_value = (1,)
+
+    internal_db._create_database_if_missing()  # noqa: SLF001
+
+    mock_admin_connect.assert_called_once_with(internal_db)
+
+
+def test_create_database_if_missing_valid_skips_creation_when_exists(
+    mock_admin_cursor, mock_configure_new_database, internal_db
+) -> None:
+    """Test an existing database is not created again."""
+    mock_admin_cursor.fetchone.return_value = (1,)
+
+    internal_db._create_database_if_missing()  # noqa: SLF001
+
+    assert compare("eq", mock_admin_cursor.execute.call_count, 1)
+
+
+def test_create_database_if_missing_valid_skips_configuration_when_exists(
+    mock_admin_cursor, mock_configure_new_database, internal_db
+) -> None:
+    """Test an existing database is not reconfigured."""
+    mock_admin_cursor.fetchone.return_value = (1,)
+
+    internal_db._create_database_if_missing()  # noqa: SLF001
+
+    mock_configure_new_database.assert_not_called()
+
+
+def test_create_database_if_missing_valid_creates_database_when_missing(
+    mock_admin_cursor, mock_configure_new_database, internal_db
+) -> None:
+    """Test a missing database is created with a second statement."""
+    mock_admin_cursor.fetchone.return_value = None
+
+    internal_db._create_database_if_missing()  # noqa: SLF001
+
+    assert compare("eq", mock_admin_cursor.execute.call_count, 2)
+
+
+@pytest.mark.parametrize("expected", ["db", "template0", "user"])
+def test_create_database_if_missing_valid_create_statement_contains(
+    mock_admin_cursor, mock_configure_new_database, internal_db, expected
+) -> None:
+    """Test the CREATE DATABASE statement carries the database, template and owner."""
+    mock_admin_cursor.fetchone.return_value = None
+
+    internal_db._create_database_if_missing()  # noqa: SLF001
+
+    assert compare("in", expected, str(mock_admin_cursor.execute.call_args_list[1].args[0]))
+
+
+def test_create_database_if_missing_valid_configures_new_database(
+    mock_admin_cursor, mock_configure_new_database, internal_db
+) -> None:
+    """Test a created database is configured."""
+    mock_admin_cursor.fetchone.return_value = None
+
+    internal_db._create_database_if_missing()  # noqa: SLF001
+
+    mock_configure_new_database.assert_called_once_with(internal_db)
+
+
+def test_configure_new_database_valid_connects_to_application_database(
+    mock_admin_connect, mock_admin_cursor, internal_db, internal_settings
+) -> None:
+    """Test the configuration runs on the application database."""
+    internal_db._configure_new_database()  # noqa: SLF001
+
+    mock_admin_connect.assert_called_once_with(internal_db, database=internal_settings.database)
+
+
+def test_configure_new_database_valid_sets_schema_owner_only_by_default(mock_admin_cursor, internal_db) -> None:
+    """Test only the schema owner is changed without max_connections."""
+    internal_db._configure_new_database()  # noqa: SLF001
+
+    assert compare("eq", mock_admin_cursor.execute.call_count, 1)
+
+
+def test_configure_new_database_valid_schema_owner_is_application_user(mock_admin_cursor, internal_db) -> None:
+    """Test the public schema is given to the application role."""
+    internal_db._configure_new_database()  # noqa: SLF001
+
+    assert compare("in", "user", str(mock_admin_cursor.execute.call_args_list[0].args[0]))
+
+
+@pytest.mark.parametrize("expected", ["max_connections", "512"])
+def test_configure_new_database_valid_sets_max_connections_when_configured(
+    mock_admin_cursor, make_internal_settings, expected
+) -> None:
+    """Test a configured max_connections is applied with a second statement."""
+    InternalDatabase(make_internal_settings(max_connections=512))._configure_new_database()  # noqa: SLF001
+
+    assert compare("in", expected, str(mock_admin_cursor.execute.call_args_list[1].args[0]))

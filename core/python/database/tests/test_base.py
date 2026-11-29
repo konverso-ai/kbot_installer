@@ -3,131 +3,110 @@
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from database.base import DbSettings, ExternalDbSettings, InternalDbSettings
 from utils.utils_for_unit_tests import compare
 
 
-def _base_kwargs(**overrides: object) -> dict:
-    kwargs = {
-        "database": "db",
-        "user": "user",
-        "password": "password",
-        "psql_path": Path("/pg/bin/psql"),
-        "schema_paths": [Path("/schema.sql")],
-    }
-    kwargs.update(overrides)
-    return kwargs
+@pytest.mark.parametrize(
+    ("attribute", "expected"),
+    [
+        ("host", "localhost"),
+        ("port", 5432),
+        ("upgrades_dir", None),
+        ("target_version", None),
+    ],
+)
+def test_dbsettings_valid_uses_defaults(make_db_kwargs, attribute, expected) -> None:
+    """Test optional DbSettings fields fall back to their defaults."""
+    settings = DbSettings(**make_db_kwargs())
+
+    assert compare("eq", getattr(settings, attribute), expected)
 
 
-def _internal_kwargs(**overrides: object) -> dict:
-    kwargs = {
-        **_base_kwargs(),
-        "admin_password": "admin",
-        "pg_dir": Path("/pg"),
-        "pg_data": Path("/pg/data"),
-        "log_path": Path("/pg/logs/postgres.log"),
-    }
-    kwargs.update(overrides)
-    return kwargs
+@pytest.mark.parametrize(
+    ("overrides", "attribute", "expected"),
+    [
+        ({"host": "db.example.com"}, "host", "db.example.com"),
+        ({"port": 6543}, "port", 6543),
+        ({"upgrades_dir": Path("/upgrades")}, "upgrades_dir", Path("/upgrades")),
+        ({"target_version": "1.0.0"}, "target_version", "1.0.0"),
+    ],
+)
+def test_dbsettings_valid_overrides_defaults(make_db_kwargs, overrides, attribute, expected) -> None:
+    """Test optional DbSettings fields accept explicit values."""
+    settings = DbSettings(**make_db_kwargs(**overrides))
+
+    assert compare("eq", getattr(settings, attribute), expected)
 
 
-class TestDbSettings:
-    """Test cases for DbSettings."""
-
-    def test_dbsettings_valid_uses_defaults(self) -> None:
-        settings = DbSettings(**_base_kwargs())
-
-        assert compare("eq", settings.host, "localhost")
-        assert compare("eq", settings.port, 5432)
-        assert compare("eq", settings.upgrades_dir, None)
-        assert compare("eq", settings.target_version, None)
-
-    def test_dbsettings_valid_overrides_defaults(self) -> None:
-        settings = DbSettings(
-            **_base_kwargs(
-                host="db.example.com",
-                port=6543,
-                upgrades_dir=Path("/upgrades"),
-                target_version="1.0.0",
-            )
-        )
-
-        assert compare("eq", settings.host, "db.example.com")
-        assert compare("eq", settings.port, 6543)
-        assert compare("eq", settings.upgrades_dir, Path("/upgrades"))
-        assert compare("eq", settings.target_version, "1.0.0")
-
-    def test_dbsettings_invalid_raises_on_missing_required_field(self) -> None:
-        kwargs = _base_kwargs()
-        del kwargs["database"]
-
-        with pytest.raises(Exception):  # noqa: PT011, B017 - pydantic ValidationError
-            DbSettings(**kwargs)
+@pytest.mark.parametrize("field", ["database", "user", "password", "psql_path", "schema_paths"])
+def test_dbsettings_invalid_raises_on_missing_required_field(make_db_kwargs, field) -> None:
+    """Test DbSettings rejects a missing required field."""
+    with pytest.raises(ValidationError):
+        DbSettings(**make_db_kwargs(without=(field,)))
 
 
-class TestInternalDbSettings:
-    """Test cases for InternalDbSettings."""
-
-    def test_internaldbsettings_valid_uses_defaults(self) -> None:
-        settings = InternalDbSettings(**_internal_kwargs())
-
-        assert compare("eq", settings.admin_database, "postgres")
-        assert compare("eq", settings.admin_user, "postgres")
-        assert compare("eq", settings.admin_password, "admin")
-        assert compare("eq", settings.template, "template0")
-        assert compare("eq", settings.socket_dir, None)
-        assert compare("eq", settings.encoding, "UTF8")
-        assert compare("eq", settings.locale, "en_US.utf8")
-        assert compare("eq", settings.max_connections, None)
-
-    def test_internaldbsettings_valid_overrides_defaults(self) -> None:
-        settings = InternalDbSettings(
-            **_internal_kwargs(
-                admin_database="admin_db",
-                admin_user="root",
-                admin_password="secret",
-                template="template1",
-                socket_dir=Path("/pg/run"),
-                encoding="LATIN1",
-                locale="fr_FR.utf8",
-                max_connections=512,
-            )
-        )
-
-        assert compare("eq", settings.admin_database, "admin_db")
-        assert compare("eq", settings.admin_user, "root")
-        assert compare("eq", settings.admin_password, "secret")
-        assert compare("eq", settings.template, "template1")
-        assert compare("eq", settings.socket_dir, Path("/pg/run"))
-        assert compare("eq", settings.encoding, "LATIN1")
-        assert compare("eq", settings.locale, "fr_FR.utf8")
-        assert compare("eq", settings.max_connections, 512)
-
-    def test_internaldbsettings_invalid_raises_on_missing_admin_password(self) -> None:
-        kwargs = _internal_kwargs()
-        del kwargs["admin_password"]
-
-        with pytest.raises(Exception):  # noqa: PT011, B017 - pydantic ValidationError
-            InternalDbSettings(**kwargs)
-
-    def test_pgbin_valid_joins_pgdir(self) -> None:
-        settings = InternalDbSettings(
-            **_internal_kwargs(pg_dir=Path("/opt/postgres"))
-        )
-
-        assert compare("eq", settings.pg_bin, Path("/opt/postgres/bin"))
+@pytest.mark.parametrize(
+    ("attribute", "expected"),
+    [
+        ("admin_database", "postgres"),
+        ("admin_user", "postgres"),
+        ("admin_password", "admin"),
+        ("template", "template0"),
+        ("socket_dir", None),
+        ("encoding", "UTF8"),
+        ("locale", "en_US.utf8"),
+        ("max_connections", None),
+    ],
+)
+def test_internaldbsettings_valid_uses_defaults(make_internal_settings, attribute, expected) -> None:
+    """Test optional InternalDbSettings fields fall back to their defaults."""
+    assert compare("eq", getattr(make_internal_settings(), attribute), expected)
 
 
-class TestExternalDbSettings:
-    """Test cases for ExternalDbSettings."""
+@pytest.mark.parametrize(
+    ("overrides", "attribute", "expected"),
+    [
+        ({"admin_database": "admin_db"}, "admin_database", "admin_db"),
+        ({"admin_user": "root"}, "admin_user", "root"),
+        ({"admin_password": "secret"}, "admin_password", "secret"),
+        ({"template": "template1"}, "template", "template1"),
+        ({"socket_dir": Path("/pg/run")}, "socket_dir", Path("/pg/run")),
+        ({"encoding": "LATIN1"}, "encoding", "LATIN1"),
+        ({"locale": "fr_FR.utf8"}, "locale", "fr_FR.utf8"),
+        ({"max_connections": 512}, "max_connections", 512),
+    ],
+)
+def test_internaldbsettings_valid_overrides_defaults(
+    make_internal_settings, overrides, attribute, expected
+) -> None:
+    """Test optional InternalDbSettings fields accept explicit values."""
+    assert compare("eq", getattr(make_internal_settings(**overrides), attribute), expected)
 
-    def test_externaldbsettings_valid_defaults_schema_creation_to_false(self) -> None:
-        settings = ExternalDbSettings(**_base_kwargs())
 
-        assert compare("eq", settings.allow_schema_creation, False)  # noqa: FBT003
+@pytest.mark.parametrize("field", ["admin_password", "pg_dir", "pg_data", "log_path"])
+def test_internaldbsettings_invalid_raises_on_missing_required_field(make_internal_kwargs, field) -> None:
+    """Test InternalDbSettings rejects a missing required field."""
+    with pytest.raises(ValidationError):
+        InternalDbSettings(**make_internal_kwargs(without=(field,)))
 
-    def test_externaldbsettings_valid_allows_schema_creation_override(self) -> None:
-        settings = ExternalDbSettings(**_base_kwargs(allow_schema_creation=True))
 
-        assert compare("eq", settings.allow_schema_creation, True)  # noqa: FBT003
+def test_pg_bin_valid_joins_pg_dir_and_bin(make_internal_settings) -> None:
+    """Test pg_bin is the ``bin`` directory under pg_dir."""
+    settings = make_internal_settings(pg_dir=Path("/opt/postgres"))
+
+    assert compare("eq", settings.pg_bin, Path("/opt/postgres/bin"))
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        pytest.param({}, False, id="default"),
+        pytest.param({"allow_schema_creation": True}, True, id="override"),
+    ],
+)
+def test_externaldbsettings_valid_allow_schema_creation(make_external_settings, overrides, expected) -> None:
+    """Test schema creation is disabled by default and can be enabled."""
+    assert compare("eq", make_external_settings(**overrides).allow_schema_creation, expected)
