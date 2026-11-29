@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 
 import pytest
-from pydantic import ValidationError
 from utils.bundle import Bundle
 from utils.product.product import Product
 from utils.utils_for_unit_tests import compare
@@ -62,16 +61,21 @@ def test_filename_valid_builds_path(version, expected) -> None:
     assert compare("eq", Bundle.file_name("demo", version), expected)
 
 
-@pytest.mark.parametrize(
-    ("name", "expected"),
-    [
-        pytest.param("demo-1.2.3", ValidationError, id="versions-field-missing"),
-        pytest.param("demo", ValueError, id="no-separator"),
-    ],
-)
-def test_fromname_invalid_raises(name, expected) -> None:
-    with pytest.raises(expected):
-        Bundle.from_name(name)
+def test_fromname_valid_parses_name() -> None:
+    assert compare("eq", Bundle.from_name("my-demo-1.2.3").name, "my-demo")
+
+
+def test_fromname_valid_parses_version() -> None:
+    assert compare("eq", Bundle.from_name("demo-1.2.3").version, Version("1.2.3"))
+
+
+def test_fromname_valid_has_no_products() -> None:
+    assert compare("eq", Bundle.from_name("demo-1.2.3").versions, [])
+
+
+def test_fromname_invalid_without_separator_raises() -> None:
+    with pytest.raises(ValueError):
+        Bundle.from_name("demo")
 
 
 @pytest.mark.parametrize(
