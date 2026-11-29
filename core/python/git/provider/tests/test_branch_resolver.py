@@ -1,129 +1,86 @@
 """Tests for the branch_resolver module."""
 
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
 
-from git.provider.base import ProviderBase
 from git.provider.branch_resolver import (
+    _is_branch_not_found_error,
     clone_with_branch_fallback,
     get_branches_to_try,
 )
 from git.provider.errors import ProviderError
+from utils.utils_for_unit_tests import compare
+
+_TARGET = Path("/tmp/test")  # noqa: S108 - never touched, providers are mocked
 
 
-class TestGetBranchesToTry:
-    """Test cases for get_branches_to_try."""
-
-    def test_explicit_branch_keeps_configured_fallbacks(self) -> None:
-        """Test explicit branch keeps configured provider fallbacks."""
-        assert get_branches_to_try(["main", "dev"], "master") == [
-            "master",
-            "main",
-            "dev",
-        ]
-
-    def test_default_uses_configured_branches(self) -> None:
-        """Test missing branch uses the provider's configured branches."""
-        assert get_branches_to_try(["main", "dev"], None) == ["main", "dev"]
-
-    def test_explicit_branch_deduplicates(self) -> None:
-        """Test explicit branch is not duplicated when already configured."""
-        assert get_branches_to_try(["master", "dev"], "master") == [
-            "master",
-            "dev",
-        ]
-
-    def test_no_configured_branches_returns_requested_branch_only(self) -> None:
-        """Test that a provider without configured fallback branches is handled safely."""
-        assert get_branches_to_try([], "master") == ["master"]
-        assert get_branches_to_try([], None) == []
+@pytest.mark.parametrize(
+    ("configured", "branch", "expected"),
+    [
+        pytest.param(["main", "dev"], "master", ["master", "main", "dev"], id="requested_first"),
+        pytest.param(["main", "dev"], None, ["main", "dev"], id="no_request_uses_configured"),
+        pytest.param(["master", "dev"], "master", ["master", "dev"], id="deduplicated"),
+        pytest.param([], "master", ["master"], id="no_configured_with_request"),
+        pytest.param([], None, [], id="nothing"),
+    ],
+)
+def test_get_branches_to_try_valid_orders_branches(configured: list[str], branch: str | None, expected: list[str]) -> None:
+    """The requested branch comes first, then the unique fallbacks."""
+    assert compare("eq", get_branches_to_try(configured, branch), expected)
 
 
-class TestCloneWithBranchFallback:
-    """Test cases for clone_with_branch_fallback."""
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("Version 'x' NOT FOUND", True),
+        ("bad Branch", True),
+        ("unknown version", True),
+        ("Connection refused", False),
+    ],
+)
+def test_isbranchnotfounderror_valid_matches_keywords(message: str, expected: bool) -> None:  # noqa: FBT001
+    """Messages mentioning not found, branch or version are retryable."""
+    assert compare("eq", _is_branch_not_found_error(ProviderError(message)), expected)
 
-    def test_tries_first_branch_that_succeeds(self) -> None:
-        """Test that the fallback stops at the first branch that succeeds."""
-        provider = MagicMock(spec=ProviderBase)
 
-        branch_used = clone_with_branch_fallback(
-            provider,
-            "test-repo",
-            Path("/tmp/test"),
-            ["main", "master"],
-            commit_id=None,
-        )
+def test_clonewithbranchfallback_valid_returns_first_successful_branch(mock_provider) -> None:
+    """The first branch that succeeds is returned."""
+    assert compare("eq", clone_with_branch_fallback(mock_provider, "repo", _TARGET, ["main", "master"]), "main")
 
-        assert branch_used == "main"
-        provider.clone_and_checkout.assert_called_once_with(
-            "test-repo", Path("/tmp/test"), branch="main", commit_id=None
-        )
 
-    def test_falls_back_on_branch_not_found(self) -> None:
-        """Test that the fallback retries the next branch on a not-found error."""
-        provider = MagicMock(spec=ProviderBase)
-        provider.clone_and_checkout.side_effect = [
-            ProviderError("Version 'main' not found"),
-            None,
-        ]
+def test_clonewithbranchfallback_valid_passes_branch_and_commit(mock_provider) -> None:
+    """The branch and commit are forwarded to the provider."""
+    clone_with_branch_fallback(mock_provider, "repo", _TARGET, ["main", "master"], commit_id="abc")
+    mock_provider.clone_and_checkout.assert_called_once_with("repo", _TARGET, branch="main", commit_id="abc")
 
-        branch_used = clone_with_branch_fallback(
-            provider,
-            "test-repo",
-            Path("/tmp/test"),
-            ["main", "master"],
-        )
 
-        assert branch_used == "master"
-        assert provider.clone_and_checkout.call_count == 2
+def test_clonewithbranchfallback_valid_falls_back_on_branch_not_found(mock_provider) -> None:
+    """A not-found failure moves on to the next branch."""
+    mock_provider.clone_and_checkout.side_effect = [ProviderError("Version 'main' not found"), None]
+    assert compare("eq", clone_with_branch_fallback(mock_provider, "repo", _TARGET, ["main", "master"]), "master")
 
-    def test_raises_immediately_on_unrelated_error(self) -> None:
-        """Test that a non-branch-related error is not retried with the next branch."""
-        provider = MagicMock(spec=ProviderBase)
-        provider.clone_and_checkout.side_effect = ProviderError("Connection refused")
 
-        with pytest.raises(ProviderError, match="Connection refused"):
-            clone_with_branch_fallback(
-                provider,
-                "test-repo",
-                Path("/tmp/test"),
-                ["main", "master"],
-            )
+def test_clonewithbranchfallback_invalid_unrelated_error_not_retried(mock_provider) -> None:
+    """A non branch-related error is raised at once, without trying the next branch."""
+    mock_provider.clone_and_checkout.side_effect = [ProviderError("Connection refused"), None]
+    with pytest.raises(ProviderError, match="Connection refused"):
+        clone_with_branch_fallback(mock_provider, "repo", _TARGET, ["main", "master"])
 
-        provider.clone_and_checkout.assert_called_once()
 
-    def test_raises_last_error_when_every_branch_fails(self) -> None:
-        """Test that the last branch's error propagates when all branches fail."""
-        provider = MagicMock(spec=ProviderBase)
-        provider.clone_and_checkout.side_effect = ProviderError(
-            "Version 'master' not found"
-        )
+def test_clonewithbranchfallback_invalid_last_branch_error_propagates(mock_provider) -> None:
+    """When every branch is missing, the last error is raised."""
+    mock_provider.clone_and_checkout.side_effect = ProviderError("Version 'master' not found")
+    with pytest.raises(ProviderError, match="Version 'master' not found"):
+        clone_with_branch_fallback(mock_provider, "repo", _TARGET, ["main", "master"])
 
-        with pytest.raises(ProviderError, match="Version 'master' not found"):
-            clone_with_branch_fallback(
-                provider,
-                "test-repo",
-                Path("/tmp/test"),
-                ["main", "master"],
-            )
 
-        assert provider.clone_and_checkout.call_count == 2
+def test_clonewithbranchfallback_valid_empty_branches_returns_empty(mock_provider) -> None:
+    """Without branches the provider default is used and '' returned."""
+    assert compare("eq", clone_with_branch_fallback(mock_provider, "repo", _TARGET, []), "")
 
-    def test_empty_branch_list_clones_without_a_branch(self) -> None:
-        """Test that an empty branch list falls back to a plain clone."""
-        provider = MagicMock(spec=ProviderBase)
 
-        branch_used = clone_with_branch_fallback(
-            provider,
-            "test-repo",
-            Path("/tmp/test"),
-            [],
-            commit_id="deadbeef",
-        )
-
-        assert branch_used == ""
-        provider.clone_and_checkout.assert_called_once_with(
-            "test-repo", Path("/tmp/test"), commit_id="deadbeef"
-        )
+def test_clonewithbranchfallback_valid_empty_branches_plain_clone(mock_provider) -> None:
+    """Without branches a plain clone with the commit is done."""
+    clone_with_branch_fallback(mock_provider, "repo", _TARGET, [], commit_id="abc")
+    mock_provider.clone_and_checkout.assert_called_once_with("repo", _TARGET, commit_id="abc")
