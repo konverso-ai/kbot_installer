@@ -1,17 +1,5 @@
 # Modules and test files not yet compliant with the KB-16839 test rules (kbot AGENTS.md -> Testing & QA).
 # One repo-relative path per line. This list may only shrink: CI rejects added lines.
-core/python/auth/__init__.py
-core/python/auth/factory.py
-core/python/auth/http/apikey_auth.py
-core/python/auth/http/auth_mixin.py
-core/python/auth/http/base.py
-core/python/auth/http/basic_auth.py
-core/python/auth/http/bearer_auth.py
-core/python/auth/http/factory.py
-core/python/auth/login_refresh_auth.py
-core/python/auth/ssh/base.py
-core/python/auth/ssh/factory.py
-core/python/auth/ssh/ssh_auth.py
 core/python/backend/azure_blob_backend.py
 core/python/backend/azure_vault_backend.py
 core/python/backend/base.py
@@ -135,7 +123,6 @@ core/python/storage/nexus_storage.py
 core/python/storage/oci_storage.py
 core/python/storage/s3_storage.py
 core/python/storage/tests/integration/test_system_tar.py
-core/python/tools/oci_bucket_diag.py
 core/python/updatable/__init__.py
 core/python/updatable/base.py
 core/python/updatable/factory.py
