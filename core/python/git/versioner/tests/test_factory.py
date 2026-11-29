@@ -22,19 +22,6 @@ OTHER_URL = "https://example.com/kbot.git"
 AUTHOR = Author(name="Alice", email="alice@example.com")
 
 
-@pytest.fixture
-def mock_factory_method(mocker: MockerFixture):
-    """Mock of ``factory_method`` returning the string ``"VERSIONER"``.
-
-    Replaces: git.versioner.factory.factory_method.
-    Kind: mock.
-    Behaviour: returns ``"VERSIONER"``.
-    Not exercised: dynamic module import of the versioner.
-    Scope: function (call history is asserted per test).
-    """
-    return mocker.patch("git.versioner.factory.factory_method", autospec=True, return_value="VERSIONER")
-
-
 @pytest.mark.parametrize(
     "name, kwargs",
     [
@@ -144,24 +131,6 @@ def test_addversionerforrepositoryremote_valid_non_http_uses_url_auth(
 def test_addversionerforrepositoryremote_valid_unknown_http_host_returns_probe(mock_add_versioner) -> None:
     mock_add_versioner.return_value.remote_url.return_value = OTHER_URL
     assert compare("is", add_versioner_for_repository_remote("/repo"), mock_add_versioner.return_value)
-
-
-@pytest.fixture
-def mock_add_credentials(mocker: MockerFixture):
-    """Mock of ``add_credentials`` returning credentials with canned auth kwargs.
-
-    Replaces: git.versioner.factory.add_credentials.
-    Kind: stub.
-    Behaviour: the returned credentials' ``auth_kwargs()`` returns the dict held in
-        ``mock.credentials.auth_kwargs.return_value`` (empty until a test sets it).
-    Not exercised: reading provider credentials from the environment.
-    Scope: function (call history is asserted per test).
-    """
-    mock = mocker.patch("git.versioner.factory.add_credentials", autospec=True)
-    mock.credentials = mocker.NonCallableMagicMock(spec_set=["auth_kwargs"])
-    mock.credentials.auth_kwargs.return_value = {}
-    mock.return_value = mock.credentials
-    return mock
 
 
 @pytest.mark.parametrize(

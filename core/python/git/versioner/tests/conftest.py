@@ -4,6 +4,8 @@ from collections.abc import Callable
 
 import pytest
 from dulwich.ignore import IgnoreFilterManager
+from dulwich.index import Index
+from dulwich.objects import Blob, Tag
 from dulwich.refs import RefsContainer
 from dulwich.repo import Repo
 from pytest_mock import MockerFixture
@@ -157,3 +159,128 @@ def mock_ignore_manager(mocker: MockerFixture):
     manager.may_prune_directory.return_value = False
     return manager
 
+
+@pytest.fixture
+def mock_factory_method(mocker: MockerFixture):
+    """Mock of ``factory_method`` returning the string ``"VERSIONER"``.
+
+    Replaces: git.versioner.factory.factory_method.
+    Kind: mock.
+    Behaviour: returns ``"VERSIONER"``.
+    Not exercised: dynamic module import of the versioner.
+    Scope: function (call history is asserted per test).
+    """
+    return mocker.patch("git.versioner.factory.factory_method", autospec=True, return_value="VERSIONER")
+
+
+@pytest.fixture
+def mock_add_credentials(mocker: MockerFixture):
+    """Mock of ``add_credentials`` returning credentials with canned auth kwargs.
+
+    Replaces: git.versioner.factory.add_credentials.
+    Kind: stub.
+    Behaviour: the returned credentials' ``auth_kwargs()`` returns the dict held in
+        ``mock.credentials.auth_kwargs.return_value`` (empty until a test sets it).
+    Not exercised: reading provider credentials from the environment.
+    Scope: function (call history is asserted per test).
+    """
+    mock = mocker.patch("git.versioner.factory.add_credentials", autospec=True)
+    mock.credentials = mocker.NonCallableMagicMock(spec_set=["auth_kwargs"])
+    mock.credentials.auth_kwargs.return_value = {}
+    mock.return_value = mock.credentials
+    return mock
+
+
+@pytest.fixture
+def make_tag(mocker: MockerFixture):
+    """Build an annotated tag mock pointing at a given commit id.
+
+    Replaces: dulwich.objects.Tag (instance).
+    Kind: data.
+    Behaviour: ``object`` is ``(Commit, commit_id)``.
+    Not exercised: real tag parsing.
+    Scope: function (cheap factory).
+    """
+
+    def _make(commit_id: bytes):
+        tag = mocker.create_autospec(Tag, instance=True)
+        tag.object = (None, commit_id)
+        return tag
+
+    return _make
+
+@pytest.fixture
+def mock_blob(mocker: MockerFixture, mock_repo):
+    """Make ``mock_repo[blob_id]`` return a blob holding ``b"data"``.
+
+    Replaces: dulwich.objects.Blob (instance).
+    Kind: stub.
+    Behaviour: ``data`` is ``b"data"``.
+    Not exercised: real object storage.
+    Scope: function (cheap).
+    """
+    blob = mocker.create_autospec(Blob, instance=True)
+    blob.data = b"data"
+    mock_repo.__getitem__.return_value = blob
+    return blob
+
+@pytest.fixture
+def mock_index(mocker: MockerFixture, mock_repo):
+    """Provide a strict mock of the repository index, returned by ``mock_repo.open_index``.
+
+    Replaces: dulwich.index.Index (instance).
+    Kind: mock.
+    Behaviour: entries can be deleted and written; nothing is stored.
+    Not exercised: real index file handling.
+    Scope: function (call history is asserted per test).
+    """
+    index = mocker.create_autospec(Index, spec_set=True, instance=True)
+    mock_repo.open_index.return_value = index
+    return index
+
+@pytest.fixture
+def pullable(mock_repo, mock_porcelain):
+    """Set ``mock_repo`` up for a pull of ``origin/main`` onto the checked-out ``main``.
+
+    Replaces: nothing (configures ``mock_repo`` and ``mock_porcelain``).
+    Kind: stub.
+    Behaviour: the remote branch exists, HEAD is on ``main`` at ``b"old"`` then ``b"new"``,
+        and the merge reports no conflict.
+    Not exercised: the real fetch and merge.
+    Scope: function (mutable mocks).
+    """
+    mock_repo.get_refs.return_value = {b"refs/remotes/origin/main": b"x"}
+    mock_repo.refs.follow.return_value = ([b"HEAD", b"refs/heads/main"], b"old")
+    mock_repo.head.side_effect = [b"old", b"new"]
+    mock_porcelain.merge.return_value = (None, [])
+    return mock_repo
+
+@pytest.fixture
+def stub_clean_target(mocker: MockerFixture):
+    """Skip the clone target cleanup.
+
+    Replaces: git.versioner.dulwich_versioner.DulwichVersioner._ensure_clean_clone_target.
+    Kind: stub.
+    Behaviour: does nothing.
+    Not exercised: removal of an existing target.
+    Scope: function (patch undone at teardown).
+    """
+    return mocker.patch.object(DulwichVersioner, "_ensure_clean_clone_target", autospec=True)
+
+@pytest.fixture
+def mock_pull_steps(mocker: MockerFixture):
+    """Mock the stash, pull and stash-restore steps used by ``safe_pull``.
+
+    Replaces: DulwichVersioner.stash, DulwichVersioner.pull, DulwichVersioner._apply_stash_at.
+    Kind: mock.
+    Behaviour: ``stash`` returns True, ``pull`` returns ``PullResult(new_commit_id="n")``.
+    Not exercised: real stashing, fetching and merging.
+    Scope: function (call history is asserted per test).
+    """
+    steps = mocker.MagicMock()
+    steps.stash = mocker.patch.object(DulwichVersioner, "stash", autospec=True, return_value=True)
+    steps.pull = mocker.patch.object(
+        DulwichVersioner, "pull", autospec=True, return_value=PullResult(new_commit_id="n")
+    )
+    steps.apply = mocker.patch.object(DulwichVersioner, "_apply_stash_at", autospec=True)
+    return steps
