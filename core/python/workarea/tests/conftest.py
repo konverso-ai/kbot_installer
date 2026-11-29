@@ -1,7 +1,7 @@
 """Shared fixtures for the workarea tests."""
 
 from pathlib import Path
-from unittest.mock import NonCallableMagicMock, create_autospec
+from unittest.mock import NonCallableMagicMock, create_autospec, sentinel
 
 import pytest
 from interactivity.base import InteractivePrompter
@@ -78,4 +78,68 @@ def mock_product(mocker: MockerFixture) -> type[Product]:
     cls.from_xml_file.side_effect = lambda path: make(Path(path).parent.name)
     cls.from_json_file.side_effect = lambda path: make("json")
     cls.merge.side_effect = lambda first, _second: first
+    return cls
+
+
+# --- utils ---
+@pytest.fixture
+def site_packages(tmp_path: Path, mocker: MockerFixture) -> Path:
+    """Provide a fake 3rdparty site-packages directory.
+
+    Replaces: workarea.utils.resolve_site_packages_dir.
+    Kind: stub.
+    Behaviour: returns ``tmp_path / "site"``.
+    Not exercised: interpreter discovery.
+    Scope: function.
+
+    Returns:
+        The site-packages directory.
+
+    """
+    site = tmp_path / "site"
+    site.mkdir()
+    mocker.patch("workarea.utils.resolve_site_packages_dir", autospec=True, return_value=site)
+    return site
+
+
+# --- utils ---
+@pytest.fixture
+def populated_work(tmp_path: Path) -> Path:
+    """Provide a work root holding a file, a directory tree and a symlink to outside.
+
+    Replaces: nothing.
+    Kind: data.
+    Behaviour: ``work/f``, ``work/d/sub/g`` and ``work/link`` -> ``outside/``.
+    Not exercised: nothing.
+    Scope: function (files live under tmp_path).
+
+    Returns:
+        The work root.
+
+    """
+    work = tmp_path / "work"
+    _write(work / "f")
+    _write(work / "d" / "sub" / "g")
+    (tmp_path / "outside").mkdir()
+    (work / "link").symlink_to(tmp_path / "outside")
+    return work
+
+
+# --- rules_config ---
+@pytest.fixture
+def mock_rules(mocker: MockerFixture):
+    """Provide the WorkareaRules class used by ``workarea.rules_config``.
+
+    Replaces: workarea.rules_config.WorkareaRules.
+    Kind: mock.
+    Behaviour: ``from_json`` returns two sentinel rules.
+    Not exercised: real JSON parsing.
+    Scope: function.
+
+    Returns:
+        The patched class.
+
+    """
+    cls = mocker.patch("workarea.rules_config.WorkareaRules", autospec=True)
+    cls.from_json.return_value = [sentinel.first, sentinel.second]
     return cls

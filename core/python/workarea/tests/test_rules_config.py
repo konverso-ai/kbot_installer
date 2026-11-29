@@ -9,25 +9,6 @@ from workarea import rules_config
 from workarea.rules_config import _resolve_default_rules_path, load_default_rules
 
 
-@pytest.fixture
-def mock_rules(mocker):
-    """Provide the WorkareaRules class used by ``workarea.rules_config``.
-
-    Replaces: workarea.rules_config.WorkareaRules.
-    Kind: mock.
-    Behaviour: ``from_json`` returns two sentinel rules.
-    Not exercised: real JSON parsing.
-    Scope: function.
-
-    Returns:
-        The patched class.
-
-    """
-    cls = mocker.patch("workarea.rules_config.WorkareaRules", autospec=True)
-    cls.from_json.return_value = [sentinel.first, sentinel.second]
-    return cls
-
-
 def test_loaddefaultrules_valid_returns_parsed_rules(mock_rules, tmp_path: Path) -> None:
     """It returns the rules parsed from the file, in order."""
     rules_path = tmp_path / "rules.json"

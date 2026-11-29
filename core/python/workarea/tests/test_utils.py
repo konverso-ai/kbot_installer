@@ -718,26 +718,6 @@ def test_setupdrfstatic_valid_delegates_with_package(mocker, function, package) 
     mock_setup.assert_called_once_with(Path("w"), Path("i"), package)
 
 
-@pytest.fixture
-def site_packages(tmp_path: Path, mocker) -> Path:
-    """Provide a fake 3rdparty site-packages directory.
-
-    Replaces: workarea.utils.resolve_site_packages_dir.
-    Kind: stub.
-    Behaviour: returns ``tmp_path / "site"``.
-    Not exercised: interpreter discovery.
-    Scope: function.
-
-    Returns:
-        The site-packages directory.
-
-    """
-    site = tmp_path / "site"
-    site.mkdir()
-    mocker.patch("workarea.utils.resolve_site_packages_dir", autospec=True, return_value=site)
-    return site
-
-
 def test_setupthirdpartystatic_valid_links_static_directory(tmp_path: Path, site_packages) -> None:
     """It symlinks the package's static directory into ui/web/static."""
     static = site_packages / "pkg" / "static"
@@ -838,28 +818,6 @@ def test_runtimevariables_valid_builds_placeholders(tmp_path: Path, mocker, key,
 
 
 # --- clear_workarea ---
-@pytest.fixture
-def populated_work(tmp_path: Path) -> Path:
-    """Provide a work root holding a file, a directory tree and a symlink to outside.
-
-    Replaces: nothing.
-    Kind: data.
-    Behaviour: ``work/f``, ``work/d/sub/g`` and ``work/link`` -> ``outside/``.
-    Not exercised: nothing.
-    Scope: function (files live under tmp_path).
-
-    Returns:
-        The work root.
-
-    """
-    work = tmp_path / "work"
-    _write(work / "f")
-    _write(work / "d" / "sub" / "g")
-    (tmp_path / "outside").mkdir()
-    (work / "link").symlink_to(tmp_path / "outside")
-    return work
-
-
 def test_clearworkarea_valid_removes_every_child(populated_work: Path) -> None:
     """It removes every file, directory and symlink under the root."""
     utils.clear_workarea(populated_work)
