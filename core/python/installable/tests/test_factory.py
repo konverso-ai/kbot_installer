@@ -40,31 +40,6 @@ def test_createinstallable_valid_looks_up_installable_package(mocker: MockerFixt
 # --- build_workarea ---
 
 
-@pytest.fixture
-def mock_build(mocker: MockerFixture, tmp_path: Path):  # noqa: ANN201
-    """Patch the collaborators of build_workarea.
-
-    Replaces: installer_support.installer_service.InstallerService, installable.factory.load_default_rules, installable.factory.Workarea, installable.factory.WorkareaInstallable.
-    Kind: mock.
-    Behaviour: the service lists products ``dependency`` and ``top_level``; the default rules are one LINK rule.
-    Not exercised: product discovery, the real Workarea validation, the installable behaviour.
-    Scope: function (calls are asserted).
-
-    Returns:
-        A dict of the patched collaborators.
-
-    """
-    service = mocker.patch("installer_support.installer_service.InstallerService", autospec=True)
-    service.return_value.load_product_dirs.return_value = []
-    service.return_value.load_products_from_disk.return_value = [Product(name="dependency"), Product(name="top_level")]
-    rule = WorkareaRule(source=Path("core"), action=RuleAction.LINK)
-    return {
-        "service": service,
-        "rules": mocker.patch("installable.factory.load_default_rules", autospec=True, return_value=[rule]),
-        "rule": rule,
-        "workarea": mocker.patch("installable.factory.Workarea", autospec=True),
-        "installable": mocker.patch("installable.factory.WorkareaInstallable", autospec=True),
-    }
 
 
 def test_buildworkarea_valid_reads_products_of_installer(mock_build, tmp_path: Path) -> None:

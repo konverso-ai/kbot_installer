@@ -76,29 +76,6 @@ def test_install_valid_forwards_resolved_product_roots_to_tests_dir_cleanup(
 # --- clear ---
 
 
-@pytest.fixture
-def dirty_work_root(tmp_path: Path) -> Path:
-    """Create a work root with a file, a nested directory and a symlink to an outside file.
-
-    Replaces: nothing.
-    Kind: data.
-    Behaviour: ``link_target.txt`` lives outside the work root.
-    Not exercised: nothing.
-    Scope: function.
-
-    Returns:
-        The work root.
-
-    """
-    work_root = tmp_path / "work"
-    work_root.mkdir()
-    (work_root / "file.txt").write_text("data")
-    (work_root / "a_dir").mkdir()
-    (work_root / "a_dir" / "nested.txt").write_text("nested")
-    target = tmp_path / "link_target.txt"
-    target.write_text("target")
-    (work_root / "link").symlink_to(target)
-    return work_root
 
 
 def test_clear_valid_empties_work_root(dirty_work_root: Path, make_installable) -> None:
@@ -184,28 +161,6 @@ def test_install_valid_2025_has_no_registry(write_kbot, make_installable, stub_s
     assert compare("is", (tmp_path / "work" / "var" / "products.json").exists(), False)
 
 
-@pytest.fixture
-def failed_install(write_kbot, make_installable, stub_static_assets, mocker: MockerFixture):  # noqa: ANN201
-    """Run an install whose rule application fails.
-
-    Replaces: installable.workarea_installable.apply_rules.
-    Kind: mock.
-    Behaviour: ``failed_install(version)`` installs kbot ``version`` with ``apply_rules`` raising ``OSError``; the error is swallowed.
-    Not exercised: rule application.
-    Scope: function.
-
-    Returns:
-        The runner.
-
-    """
-    mocker.patch("installable.workarea_installable.apply_rules", autospec=True, side_effect=OSError("layout failed"))
-
-    def _run(version: str) -> None:
-        write_kbot(version)
-        with contextlib.suppress(OSError):
-            make_installable(("kbot",)).install()
-
-    return _run
 
 
 @pytest.mark.parametrize(

@@ -12,30 +12,8 @@ from utils.version import Version
 from workarea.workarea import Workarea
 
 
-@pytest.fixture
-def kbot_2026(mocker: MockerFixture) -> None:
-    """Make the installed kbot version 2026.01 (products registry layout).
-
-    Replaces: installable.workarea_installable.WorkareaInstallable.kbot_version.
-    Kind: stub.
-    Behaviour: returns ``Version("2026.01")``.
-    Not exercised: reading kbot's description.xml.
-    Scope: function.
-    """
-    mocker.patch.object(WorkareaInstallable, "kbot_version", autospec=True, return_value=Version("2026.01"))
 
 
-@pytest.fixture
-def kbot_2025(mocker: MockerFixture) -> None:
-    """Make the installed kbot version 2025.03 (legacy layout).
-
-    Replaces: installable.workarea_installable.WorkareaInstallable.kbot_version.
-    Kind: stub.
-    Behaviour: returns ``Version("2025.03")``.
-    Not exercised: reading kbot's description.xml.
-    Scope: function.
-    """
-    mocker.patch.object(WorkareaInstallable, "kbot_version", autospec=True, return_value=Version("2025.03"))
 
 
 # --- install: common ---
@@ -233,23 +211,6 @@ def test_runtimeenv_invalid_missing_runtime_paths_raise(make_installable) -> Non
         make_installable().runtime_env()
 
 
-@pytest.fixture
-def ready_installable(make_installable, tmp_path: Path) -> WorkareaInstallable:
-    """Provide an installable whose runtime PYTHONPATH entries exist.
-
-    Replaces: nothing.
-    Kind: data.
-    Behaviour: ``work/core/python`` and ``work/rest`` exist under tmp_path.
-    Not exercised: nothing.
-    Scope: function.
-
-    Returns:
-        The installable.
-
-    """
-    (tmp_path / "work" / "core" / "python").mkdir(parents=True)
-    (tmp_path / "work" / "rest").mkdir(parents=True)
-    return make_installable()
 
 
 def test_runtimeenv_valid_sets_pythonpath(ready_installable: WorkareaInstallable) -> None:

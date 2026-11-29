@@ -24,9 +24,6 @@ from utils.version import Version
 _MODULE = "updatable.installer_updatable"
 
 
-@pytest.fixture
-def updatable(tmp_path: Path) -> InstallerUpdatable:
-    return InstallerUpdatable(installer_path=tmp_path, storage_backend=StorageBackendEnum.NEXUS)
 
 
 # --- format_uncommitted_changes ---
@@ -120,29 +117,6 @@ def test_installerupdatable_valid_init_stores_installer_path(tmp_path: Path, upd
 # --- InstallerUpdatable.__call__ ---
 
 
-@pytest.fixture
-def git_entries(mock_service, mock_downloadable, make_product, tmp_path: Path):  # noqa: ANN001, ANN201
-    """Declare one product folder ``demo`` discovered by the installer service.
-
-    Replaces: nothing (configures ``mock_service`` and ``mock_downloadable``).
-    Kind: data.
-    Behaviour: ``git_entries(kind)`` makes ``local_copy_kind`` return ``kind`` and returns the product folder.
-    Not exercised: nothing.
-    Scope: function.
-
-    Returns:
-        The configuration function.
-
-    """
-
-    def _configure(kind: str | None) -> Path:
-        path = tmp_path / "demo"
-        path.mkdir(exist_ok=True)
-        mock_service.return_value.load_product_dirs.return_value = [(path, make_product())]
-        mock_downloadable.local_copy_kind.return_value = kind
-        return path
-
-    return _configure
 
 
 @pytest.mark.parametrize(("updated", "expected"), [(True, []), (False, ["demo"])])
@@ -570,34 +544,6 @@ def test_reporterror_valid_records_error_row(mock_table, tmp_path: Path) -> None
 # --- InstallerUpdatable._update_bundle ---
 
 
-@pytest.fixture
-def bundle_mocks(mocker: MockerFixture, tmp_path: Path):  # noqa: ANN201
-    """Patch the bundle collaborators and write a cached ``bundle.json``.
-
-    Replaces: updatable.installer_updatable.Bundle, build_configured_storage, find_latest_bundle_name, BundleDownloadable.
-    Kind: mock.
-    Behaviour: the cached bundle is ``ev-basic`` 2025.03.0016; the latest bundle is ``ev-basic-2025.03.0017``.
-    Not exercised: bundle parsing, storage listing, bundle download.
-    Scope: function.
-
-    Returns:
-        A namespace of the patched collaborators.
-
-    """
-    (tmp_path / "bundle.json").write_text("{}", encoding="utf-8")
-    current = NonCallableMagicMock(spec_set=["name", "version"])
-    current.name = "ev-basic"
-    current.version = Version("2025.03.0016")
-    bundle = mocker.patch(f"{_MODULE}.Bundle", autospec=True)
-    bundle.from_json.return_value = current
-    return NonCallableMagicMock(
-        spec_set=["bundle", "storage", "find_latest", "downloadable", "current"],
-        bundle=bundle,
-        storage=mocker.patch(f"{_MODULE}.build_configured_storage", autospec=True),
-        find_latest=mocker.patch(f"{_MODULE}.find_latest_bundle_name", autospec=True, return_value="ev-basic-2025.03.0017"),
-        downloadable=mocker.patch(f"{_MODULE}.BundleDownloadable", autospec=True),
-        current=current,
-    )
 
 
 def test_updatebundle_valid_opens_bundles_area_of_backend(

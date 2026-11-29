@@ -10,21 +10,8 @@ from updatable.workarea_updatable import WorkareaUpdatable
 from utils.utils_for_unit_tests import compare
 
 
-@pytest.fixture(autouse=True)
-def mock_install(mocker: MockerFixture):  # noqa: ANN201
-    """Skip the real WorkareaInstallable.install().
 
-    Replaces: installable.workarea_installable.WorkareaInstallable.install.
-    Kind: mock.
-    Behaviour: returns ``None``.
-    Not exercised: the workarea rules application (covered by installable tests).
-    Scope: function.
-
-    Returns:
-        The patched method.
-
-    """
-    return mocker.patch.object(WorkareaInstallable, "install", autospec=True)
+pytestmark = pytest.mark.usefixtures("mock_install")
 
 
 def test_workareaupdatable_valid_strict_empties_work_root(broken_work_root: Path, make_installable) -> None:

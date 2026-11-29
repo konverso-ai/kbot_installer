@@ -12,40 +12,8 @@ from utils.utils_for_unit_tests import compare
 # --- workarea_updatable ---
 
 
-@pytest.fixture
-def mock_installable() -> WorkareaInstallable:
-    """Provide an autospec WorkareaInstallable.
-
-    Replaces: installable.workarea_installable.WorkareaInstallable (instance).
-    Kind: mock.
-    Behaviour: ``install()`` returns ``None``; ``workarea`` is the sentinel string ``"workarea"``.
-    Not exercised: the real installation of the workarea.
-    Scope: function (calls are asserted).
-
-    Returns:
-        The mock installable.
-
-    """
-    installable = create_autospec(WorkareaInstallable, instance=True)
-    installable.workarea = "workarea"
-    return installable
 
 
-@pytest.fixture
-def mock_add_updatable(mocker: MockerFixture):  # noqa: ANN201
-    """Patch the strategy factory used by WorkareaUpdatable.
-
-    Replaces: updatable.workarea_updatable.add_updatable.
-    Kind: mock.
-    Behaviour: returns a callable strategy mock.
-    Not exercised: the strategy lookup by name.
-    Scope: function (calls are asserted).
-
-    Returns:
-        The patched factory.
-
-    """
-    return mocker.patch("updatable.workarea_updatable.add_updatable", autospec=True)
 
 
 @pytest.mark.parametrize("mode", [UpdatableName.STRICT, UpdatableName.REPAIR, UpdatableName.INTERACTIVE])

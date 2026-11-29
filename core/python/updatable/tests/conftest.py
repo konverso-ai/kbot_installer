@@ -4,6 +4,10 @@ from pathlib import Path
 from unittest.mock import NonCallableMagicMock, create_autospec
 
 import pytest
+from installable.workarea_installable import WorkareaInstallable
+from pytest_mock import MockerFixture
+from storage.base import StorageBackendEnum
+from updatable.installer_updatable import InstallerUpdatable
 import pytest_mock
 from git.provider.storage_provider import StorageProvider
 from git.versioner.base import VersionerBase
@@ -288,3 +292,105 @@ def fail_swap(mocker: pytest_mock.MockerFixture, installed_product: Path) -> Non
         return real_rename(self, target)
 
     mocker.patch.object(Path, "rename", _rename)
+
+
+# --- moved from test_installer_updatable.py ---
+
+
+@pytest.fixture
+def updatable(tmp_path: Path) -> InstallerUpdatable:
+    return InstallerUpdatable(installer_path=tmp_path, storage_backend=StorageBackendEnum.NEXUS)
+
+
+@pytest.fixture
+def git_entries(mock_service, mock_downloadable, make_product, tmp_path: Path):  # noqa: ANN001, ANN201
+    """Declare one product folder ``demo`` discovered by the installer service.
+
+    Replaces: nothing (configures ``mock_service`` and ``mock_downloadable``).
+    Kind: data.
+    Behaviour: ``git_entries(kind)`` makes ``local_copy_kind`` return ``kind`` and returns the product folder.
+    Not exercised: nothing.
+    Scope: function.
+
+    Returns:
+        The configuration function.
+
+    """
+
+    def _configure(kind: str | None) -> Path:
+        path = tmp_path / "demo"
+        path.mkdir(exist_ok=True)
+        mock_service.return_value.load_product_dirs.return_value = [(path, make_product())]
+        mock_downloadable.local_copy_kind.return_value = kind
+        return path
+
+    return _configure
+
+
+@pytest.fixture
+def bundle_mocks(mocker: MockerFixture, tmp_path: Path):  # noqa: ANN201
+    """Patch the bundle collaborators and write a cached ``bundle.json``.
+
+    Replaces: updatable.installer_updatable.Bundle, build_configured_storage, find_latest_bundle_name, BundleDownloadable.
+    Kind: mock.
+    Behaviour: the cached bundle is ``ev-basic`` 2025.03.0016; the latest bundle is ``ev-basic-2025.03.0017``.
+    Not exercised: bundle parsing, storage listing, bundle download.
+    Scope: function.
+
+    Returns:
+        A namespace of the patched collaborators.
+
+    """
+    (tmp_path / "bundle.json").write_text("{}", encoding="utf-8")
+    current = NonCallableMagicMock(spec_set=["name", "version"])
+    current.name = "ev-basic"
+    current.version = Version("2025.03.0016")
+    bundle = mocker.patch(f"{_MODULE}.Bundle", autospec=True)
+    bundle.from_json.return_value = current
+    return NonCallableMagicMock(
+        spec_set=["bundle", "storage", "find_latest", "downloadable", "current"],
+        bundle=bundle,
+        storage=mocker.patch(f"{_MODULE}.build_configured_storage", autospec=True),
+        find_latest=mocker.patch(f"{_MODULE}.find_latest_bundle_name", autospec=True, return_value="ev-basic-2025.03.0017"),
+        downloadable=mocker.patch(f"{_MODULE}.BundleDownloadable", autospec=True),
+        current=current,
+    )
+
+
+# --- moved from test_workarea_updatable.py ---
+
+
+@pytest.fixture
+def mock_installable() -> WorkareaInstallable:
+    """Provide an autospec WorkareaInstallable.
+
+    Replaces: installable.workarea_installable.WorkareaInstallable (instance).
+    Kind: mock.
+    Behaviour: ``install()`` returns ``None``; ``workarea`` is the sentinel string ``"workarea"``.
+    Not exercised: the real installation of the workarea.
+    Scope: function (calls are asserted).
+
+    Returns:
+        The mock installable.
+
+    """
+    installable = create_autospec(WorkareaInstallable, instance=True)
+    installable.workarea = "workarea"
+    return installable
+
+
+@pytest.fixture
+def mock_add_updatable(mocker: MockerFixture):  # noqa: ANN201
+    """Patch the strategy factory used by WorkareaUpdatable.
+
+    Replaces: updatable.workarea_updatable.add_updatable.
+    Kind: mock.
+    Behaviour: returns a callable strategy mock.
+    Not exercised: the strategy lookup by name.
+    Scope: function (calls are asserted).
+
+    Returns:
+        The patched factory.
+
+    """
+    return mocker.patch("updatable.workarea_updatable.add_updatable", autospec=True)

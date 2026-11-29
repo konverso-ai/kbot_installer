@@ -6,6 +6,9 @@ from unittest.mock import NonCallableMagicMock
 from pathlib import Path
 
 import pytest
+from utils.version import Version
+from workarea.rule_action import RuleAction
+from workarea.workarea_rule import WorkareaRule
 from installable.workarea_installable import WorkareaInstallable
 from pytest_mock import MockerFixture
 from workarea.workarea import Workarea
@@ -181,3 +184,81 @@ def mock_utils(mocker: MockerFixture) -> dict[str, object]:
     mocks = {name: mocker.patch(f"installable.workarea_installable.{name}", autospec=True) for name in _UTILS}
     mocks["runtime_variables"].return_value = {"VAR": "value"}
     return mocks
+
+
+# --- moved from test_factory.py ---
+
+
+@pytest.fixture
+def mock_build(mocker: MockerFixture, tmp_path: Path):  # noqa: ANN201
+    """Patch the collaborators of build_workarea.
+
+    Replaces: installer_support.installer_service.InstallerService, installable.factory.load_default_rules, installable.factory.Workarea, installable.factory.WorkareaInstallable.
+    Kind: mock.
+    Behaviour: the service lists products ``dependency`` and ``top_level``; the default rules are one LINK rule.
+    Not exercised: product discovery, the real Workarea validation, the installable behaviour.
+    Scope: function (calls are asserted).
+
+    Returns:
+        A dict of the patched collaborators.
+
+    """
+    service = mocker.patch("installer_support.installer_service.InstallerService", autospec=True)
+    service.return_value.load_product_dirs.return_value = []
+    service.return_value.load_products_from_disk.return_value = [Product(name="dependency"), Product(name="top_level")]
+    rule = WorkareaRule(source=Path("core"), action=RuleAction.LINK)
+    return {
+        "service": service,
+        "rules": mocker.patch("installable.factory.load_default_rules", autospec=True, return_value=[rule]),
+        "rule": rule,
+        "workarea": mocker.patch("installable.factory.Workarea", autospec=True),
+        "installable": mocker.patch("installable.factory.WorkareaInstallable", autospec=True),
+    }
+
+
+# --- moved from test_workarea_installable.py ---
+
+
+@pytest.fixture
+def kbot_2026(mocker: MockerFixture) -> None:
+    """Make the installed kbot version 2026.01 (products registry layout).
+
+    Replaces: installable.workarea_installable.WorkareaInstallable.kbot_version.
+    Kind: stub.
+    Behaviour: returns ``Version("2026.01")``.
+    Not exercised: reading kbot's description.xml.
+    Scope: function.
+    """
+    mocker.patch.object(WorkareaInstallable, "kbot_version", autospec=True, return_value=Version("2026.01"))
+
+
+@pytest.fixture
+def kbot_2025(mocker: MockerFixture) -> None:
+    """Make the installed kbot version 2025.03 (legacy layout).
+
+    Replaces: installable.workarea_installable.WorkareaInstallable.kbot_version.
+    Kind: stub.
+    Behaviour: returns ``Version("2025.03")``.
+    Not exercised: reading kbot's description.xml.
+    Scope: function.
+    """
+    mocker.patch.object(WorkareaInstallable, "kbot_version", autospec=True, return_value=Version("2025.03"))
+
+
+@pytest.fixture
+def ready_installable(make_installable, tmp_path: Path) -> WorkareaInstallable:
+    """Provide an installable whose runtime PYTHONPATH entries exist.
+
+    Replaces: nothing.
+    Kind: data.
+    Behaviour: ``work/core/python`` and ``work/rest`` exist under tmp_path.
+    Not exercised: nothing.
+    Scope: function.
+
+    Returns:
+        The installable.
+
+    """
+    (tmp_path / "work" / "core" / "python").mkdir(parents=True)
+    (tmp_path / "work" / "rest").mkdir(parents=True)
+    return make_installable()
