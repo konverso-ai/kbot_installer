@@ -11,7 +11,7 @@ def _products(*names: str) -> list[Product]:
 
 
 SHARED = {"r": ["x", "y"], "x": ["y"]}
-SHARED_UV = "r\n│   ├── x\n│       └── y\n    └── y"
+SHARED_UV = "r\n├── x\n│   └── y\n└── y"
 
 # --- render_uv_tree_style ---
 
@@ -19,12 +19,12 @@ SHARED_UV = "r\n│   ├── x\n│       └── y\n    └── y"
 @pytest.mark.parametrize(
     ("kwargs", "verbose", "expected"),
     [
-        pytest.param({"roots": ["r"], "deps": {"r": ["y", "x"]}}, False, "r\n│   ├── x\n    └── y", id="sorted-dependencies"),
+        pytest.param({"roots": ["r"], "deps": {"r": ["y", "x"]}}, False, "r\n├── x\n└── y", id="sorted-dependencies"),
         pytest.param({"products": _products("b", "a")}, False, "a\nb", id="no-root-uses-all-products"),
         pytest.param({"roots": ["r"], "deps": SHARED}, False, SHARED_UV + " (already shown)", id="already-shown"),
         pytest.param({"roots": ["r"], "deps": SHARED}, True, SHARED_UV + " (circular)", id="verbose-circular"),
-        pytest.param({"roots": ["r1", "r2"], "deps": {"r1": ["x"], "r2": ["x"]}}, False, "r1\n    └── x\nr2\n    └── x (already shown)", id="visited-kept-across-roots"),
-        pytest.param({"roots": ["r1", "r2"], "deps": {"r1": ["x"], "r2": ["x"]}}, True, "r1\n    └── x\nr2\n    └── x", id="verbose-resets-per-root"),
+        pytest.param({"roots": ["r1", "r2"], "deps": {"r1": ["x"], "r2": ["x"]}}, False, "r1\n└── x\nr2\n└── x (already shown)", id="visited-kept-across-roots"),
+        pytest.param({"roots": ["r1", "r2"], "deps": {"r1": ["x"], "r2": ["x"]}}, True, "r1\n└── x\nr2\n└── x", id="verbose-resets-per-root"),
         pytest.param({"roots": ["z", "a"]}, False, "a\nz", id="roots-sorted"),
     ],
 )
@@ -45,9 +45,9 @@ def test_renderuvtreestyle_valid_forgets_previous_render(renderer, make_stub_gra
 @pytest.mark.parametrize(
     ("kwargs", "expected"),
     [
-        pytest.param({"roots": ["r"], "deps": {"r": ["b", "a"]}}, "r/\n│   ├── a/\n    └── b/", id="roots"),
+        pytest.param({"roots": ["r"], "deps": {"r": ["b", "a"]}}, "r/\n├── a/\n└── b/", id="roots"),
         pytest.param({"leaves": ["l"]}, "l/", id="no-root-uses-leaves"),
-        pytest.param({"roots": ["r"], "deps": SHARED}, "r/\n│   ├── x/\n│       └── y/\n    └── y/ (circular)", id="circular"),
+        pytest.param({"roots": ["r"], "deps": SHARED}, "r/\n├── x/\n│   └── y/\n└── y/ (circular)", id="circular"),
     ],
 )
 def test_renderfiletreestyle_valid_draws_tree(kwargs: dict, expected: str, renderer, make_stub_graph) -> None:
@@ -61,7 +61,7 @@ def test_renderfiletreestyle_valid_draws_tree(kwargs: dict, expected: str, rende
     ("kwargs", "root", "expected"),
     [
         pytest.param({"products": _products("a")}, "z", "Product 'z' not found in graph", id="unknown-root"),
-        pytest.param({"products": _products("r", "x"), "deps": {"r": ["x"]}}, "r", "r\n    └── x", id="given-root"),
+        pytest.param({"products": _products("r", "x"), "deps": {"r": ["x"]}}, "r", "r\n└── x", id="given-root"),
         pytest.param({"roots": ["b", "a"]}, None, "a\nb", id="graph-roots"),
         pytest.param({"leaves": ["l"]}, None, "l", id="no-root-uses-leaves"),
     ],
