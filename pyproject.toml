@@ -71,11 +71,14 @@ lint = [
     "ruff",
 ]
 test = [
+    "coverage",
     "pytest",
     "pytest-asyncio",
     "pytest-bdd>=9.0.1",
     "pytest-cov",
     "pytest-mock",
+    "pytest-randomly",
+    "pytest-xdist",
 ]
 typecheck = [
     "ty",
@@ -111,6 +114,7 @@ known_first_party = [
     "installable",
     "installer_support",
     "interactivity",
+    "kbot_testing",
     "publisher",
     "security",
     "service",
@@ -129,10 +133,37 @@ python-json-logger = "pythonjsonlogger"
 DEP001 = ["tomllib", "Bot"]
 DEP002 = ["colorama", "furl", "gitpython", "tqdm"]
 DEP003 = ["botocore", "pydantic"]
-DEP004 = ["pytest", "pytest_bdd"]
+DEP004 = ["coverage", "pytest", "pytest_bdd", "pytest_mock"]
 
-[tool.pytest.ini_options]
-pythonpath = ["core/python"]
+[tool.coverage.run]
+branch = true
+source = ["core/python"]
+omit = [
+    "*/tests/*",
+    "*/conftest.py",
+    "*/migrations/*",
+    "*/*example*",
+    "*/test_*",
+    "*/__pycache__/*",
+    "*/.*",
+    "*/utils_for_unit_tests.py",
+    # Legacy scripts, also excluded from lint and typecheck.
+    "*/gitpassword.py",
+    "*/nexus.py",
+    "*/utils/kbot.py",
+    "*/setup_workarea.py",
+    "*/work_in_progress.py",
+    # Excluded from test collection (pytest.ini norecursedirs).
+    "core/python/interactivity/*",
+]
+# C tracer: sys.monitoring records a line only once per process, so it misses lines a test re-runs after
+# collection and the per-module gate (--cov-context=test) would not credit them to the module's own test.
+core = "ctrace"
+
+[tool.coverage.report]
+fail_under = 94
+show_missing = true
+skip_covered = true
 
 [tool.ty.environment]
 extra-paths = ["core/python"]

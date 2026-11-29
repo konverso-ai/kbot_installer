@@ -1,7 +1,7 @@
 # Makefile for kbot-installer project
 # Uses uv for Python package management and execution
 
-.PHONY: help install install-dev lint lint-fix format check test test-cov tox clean
+.PHONY: help install install-dev lint lint-fix format check test test-integration tox clean
 
 # Default target - Show help with all available targets and their descriptions
 help:
@@ -14,25 +14,15 @@ help:
 	@echo "  install-dev  - Install all dependencies including development tools"
 	@echo "  lint         - Run code linter to check for issues (no fixes)"
 	@echo "  lint-fix     - Run code linter and automatically fix issues"
-	@echo "  test         - Run all tests using pytest"
-	@echo "  test-cov     - Run tests with coverage report (HTML and terminal output)"
+	@echo "  test         - Run unit tests (parallel, random order, strict checks, 90% coverage per module)"
+	@echo "  test-integration - Run integration tests (tests/integration/), serially"
 	@echo "  tox          - Run the full tox matrix (py314: deps/lint/typecheck/test)"
 	@echo ""
 	@echo "Usage examples:"
-	@echo "  make test                    # Run all tests"
-	@echo "  make test PKG=provider       # Run tests for provider package only"
-	@echo "  make test PKG=auth           # Run tests for auth package only"
-	@echo "  make test PKG=auth/http_auth  # Run tests for specific subpackage"
-	@echo "  make test-cov PKG=provider   # Run provider tests with coverage"
-	@echo "  make test-cov PKG=auth       # Run auth tests with coverage"
-	@echo ""
-	@echo "Available packages:"
-	@echo "  - provider (main package)"
-	@echo "  - auth (includes http_auth subpackage)"
-	@echo "  - utils/factory (dynamic factory helpers; use: make test PKG=utils/factory)"
-	@echo "  - versioner"
-	@echo "  - http_client"
-	@echo "  - url_manager"
+	@echo "  make test                                                   # Run all unit tests"
+	@echo "  make test PYTEST_ARGS=\"--randomly-seed=1\"                   # Replay a random order"
+	@echo "  make test UV_RUN=\"uv run --no-sync\"                         # Keep a locally overlaid venv"
+	@echo "  make test-integration                                       # Run integration tests"
 
 # Install production dependencies
 install:
@@ -63,38 +53,17 @@ check: format lint
 # module (tests + .venv) to be recompiled at each collection.
 export PYTHONPYCACHEPREFIX := /tmp/.pycache
 
-# Run tests with pytest
-# Usage: make test [PKG=package_name]
+# Unit tests: parallel, random order, strict checks, coverage credited per module (kbot_testing).
+UV_RUN ?= uv run --locked
+PYTEST_ARGS ?=
+
 test:
-ifdef PKG
-	@echo "Running tests for package: $(PKG)"
-	@if [ -d "$(PKG)" ]; then \
-		uv run python -m pytest $(PKG)/ -v; \
-	else \
-		echo "Package $(PKG) not found!"; \
-		exit 1; \
-	fi
-else
-	@echo "Running all tests"
-	uv run python -m pytest -v
-endif
+	$(UV_RUN) pytest -n auto --cov --cov-context=test --cov-report=term-missing:skip-covered $(PYTEST_ARGS) || [ $$? -eq 5 ]
+	$(UV_RUN) python -m kbot_testing.coverage_gate
 
-
-# Run tests with coverage report
-# Usage: make test-cov [PKG=package_name]
-test-cov:
-ifdef PKG
-	@echo "Running tests with coverage for package: $(PKG)"
-	@if [ -d "$(PKG)" ]; then \
-		uv run python -m pytest $(PKG)/ --cov=$(PKG) --cov-report=html --cov-report=term; \
-	else \
-		echo "Package $(PKG) not found!"; \
-		exit 1; \
-	fi
-else
-	@echo "Running all tests with coverage"
-	uv run python -m pytest --cov=. --cov-report=html --cov-report=term
-endif
+# Integration tests (testcontainers need Docker), serial.
+test-integration:
+	$(UV_RUN) pytest -m integration -p no:xdist $(PYTEST_ARGS) || [ $$? -eq 5 ]
 
 
 # Run the full tox matrix (py314, each of deps/lint/typecheck/test)
