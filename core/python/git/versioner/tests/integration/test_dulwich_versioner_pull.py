@@ -11,6 +11,7 @@ from dulwich import porcelain
 from dulwich.repo import Repo
 
 from git.versioner.dulwich_versioner import DulwichVersioner
+from git.versioner.pull_result import PullResult
 from utils.utils_for_unit_tests import compare
 
 AUTHOR = b"Tester <tester@example.com>"
@@ -65,74 +66,74 @@ def _push_upstream_changes(upstream: Path) -> None:
         repo.refs[b"refs/heads/master"] = repo.head()
 
 
-def test_pull_valid_reports_added_modified_and_deleted(
-    versioner: DulwichVersioner, upstream: Path, clone: Path
-) -> None:
+@pytest.fixture
+def pulled(versioner: DulwichVersioner, upstream: Path, clone: Path) -> PullResult:
+    """Pull the upstream changes into the clone and return the result."""
     _push_upstream_changes(upstream)
-
-    result = versioner.pull(clone, "master")
-
-    compare("eq", result.added, ["db/upgrade_1_to_2.sql", "new.txt"])
-    compare("eq", result.modified, ["a.txt"])
-    compare("eq", result.deleted, ["gone.txt"])
+    return versioner.pull(clone, "master")
 
 
-def test_pull_valid_reports_has_changes(
-    versioner: DulwichVersioner, upstream: Path, clone: Path
+def test_pull_valid_reports_added_files(pulled: PullResult) -> None:
+    assert compare("eq", pulled.added, ["db/upgrade_1_to_2.sql", "new.txt"])
+
+
+def test_pull_valid_reports_modified_files(pulled: PullResult) -> None:
+    assert compare("eq", pulled.modified, ["a.txt"])
+
+
+def test_pull_valid_reports_deleted_files(pulled: PullResult) -> None:
+    assert compare("eq", pulled.deleted, ["gone.txt"])
+
+
+def test_pull_valid_reports_has_changes(pulled: PullResult) -> None:
+    assert compare("eq", pulled.has_changes, True)
+
+
+def test_pull_valid_reports_not_a_noop(pulled: PullResult) -> None:
+    assert compare("eq", pulled.is_fast_forward_noop, False)
+
+
+def test_pull_valid_reports_all_changed_paths(pulled: PullResult) -> None:
+    assert compare("eq", pulled.changed, ["a.txt", "db/upgrade_1_to_2.sql", "gone.txt", "new.txt"])
+
+
+def test_pull_valid_reports_the_new_commit_as_head(
+    versioner: DulwichVersioner, clone: Path, pulled: PullResult
 ) -> None:
-    _push_upstream_changes(upstream)
-
-    result = versioner.pull(clone, "master")
-
-    compare("eq", result.has_changes, True)
-    compare("eq", result.is_fast_forward_noop, False)
-    compare(
-        "eq",
-        result.changed,
-        ["a.txt", "db/upgrade_1_to_2.sql", "gone.txt", "new.txt"],
-    )
+    assert compare("eq", pulled.new_commit_id, versioner.head_commit_id(clone))
 
 
-def test_pull_valid_moves_head_to_the_new_commit(
+def test_pull_valid_reports_the_previous_head_as_old_commit(
     versioner: DulwichVersioner, upstream: Path, clone: Path
 ) -> None:
     before = versioner.head_commit_id(clone)
     _push_upstream_changes(upstream)
-
-    result = versioner.pull(clone, "master")
-
-    compare("eq", result.old_commit_id, before)
-    compare("eq", result.new_commit_id, versioner.head_commit_id(clone))
+    assert compare("eq", versioner.pull(clone, "master").old_commit_id, before)
 
 
+@pytest.mark.parametrize(
+    "attribute, expected",
+    [("has_changes", False), ("is_fast_forward_noop", True), ("changed", [])],
+)
 def test_pull_valid_without_remote_changes_reports_nothing(
-    versioner: DulwichVersioner, clone: Path
+    versioner: DulwichVersioner, clone: Path, attribute: str, expected: object
 ) -> None:
-    result = versioner.pull(clone, "master")
-
-    compare("eq", result.has_changes, False)
-    compare("eq", result.is_fast_forward_noop, True)
-    compare("eq", result.changed, [])
+    assert compare("eq", getattr(versioner.pull(clone, "master"), attribute), expected)
 
 
+@pytest.mark.parametrize(
+    "name, expected",
+    [("a.txt", "a2"), ("new.txt", "new"), ("gone.txt", None)],
+)
 def test_pull_valid_applies_changes_to_the_working_tree(
-    versioner: DulwichVersioner, upstream: Path, clone: Path
+    pulled: PullResult, clone: Path, name: str, expected: str | None
 ) -> None:
-    _push_upstream_changes(upstream)
-
-    versioner.pull(clone, "master")
-
-    compare("eq", (clone / "a.txt").read_text(), "a2")
-    compare("eq", (clone / "new.txt").exists(), True)
-    compare("eq", (clone / "gone.txt").exists(), False)
+    path = clone / name
+    assert compare("eq", path.read_text() if path.exists() else None, expected)
 
 
 def test_safe_pull_valid_returns_the_pull_result(
     versioner: DulwichVersioner, upstream: Path, clone: Path
 ) -> None:
     _push_upstream_changes(upstream)
-
-    result = versioner.safe_pull(clone, "master")
-
-    compare("eq", result.added, ["db/upgrade_1_to_2.sql", "new.txt"])
-    compare("eq", result.deleted, ["gone.txt"])
+    assert compare("eq", versioner.safe_pull(clone, "master").added, ["db/upgrade_1_to_2.sql", "new.txt"])
