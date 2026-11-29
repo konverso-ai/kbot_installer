@@ -13,16 +13,12 @@ cache-dir = "/tmp/ruff_cache"
 
 exclude = [
     "core/python/utils/bundle.py",
-    "core/python/utils/nexus.py",
-    "core/python/utils/kbot.py",
     "core/python/utils/deps.py",
-    "core/python/utils/setup_workarea.py",
     "core/python/utils/bucket_storage",
     "core/python/utils/work_in_progress.py",
     "core/python/tools/tries.py",
     "core/python/interactivity",
     "core/python/tools/oci_bucket_diag.py",
-    "gitpassword.py",
     "bundle.py",
     ".git",
     ".mypy_cache",

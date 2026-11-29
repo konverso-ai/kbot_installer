@@ -64,8 +64,7 @@ uvx tox -e py312-deps         # deptry . (unused/missing dependency check)
 
 Type checking uses `ty` (see `[tool.ty]` in `pyproject.toml`); linting is `ruff check` (rules:
 `select = ["ALL"]` with specific ignores in `ruff.toml`) plus `pylint --errors-only`. Tests, examples,
-and a handful of legacy scripts (`kbot.py`, `nexus.py`, `setup_workarea.py`, `gitpassword.py`,
-`deps.py`) are excluded from lint/typecheck — check `ruff.toml` and `pyproject.toml`
+and the legacy `deps.py` script are excluded from lint/typecheck — check `ruff.toml` and `pyproject.toml`
 (`[tool.ty.src].exclude`, `[tool.deptry]`) before assuming a file should be clean.
 
 ## Architecture
