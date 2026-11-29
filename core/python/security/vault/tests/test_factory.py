@@ -6,37 +6,6 @@ from security.vault import factory
 from utils.utils_for_unit_tests import compare
 
 
-@pytest.fixture
-def mock_factory_method(mocker, mock_vault):
-    """Replace the generic class loader used by ``add_vault``.
-
-    Replaces: ``security.vault.factory.factory_method``.
-    Kind: mock.
-    Behaviour: returns ``mock_vault``.
-    Not exercised: dynamic import of the vault class.
-    Scope: function.
-    """
-    mock = mocker.patch("security.vault.factory.factory_method", autospec=True)
-    mock.return_value = mock_vault
-    return mock
-
-
-@pytest.fixture
-def azure_backend_factory(mocker, mock_add_vault, mock_add_backend):
-    """Provide the ``backend_factory`` closure that ``add_azure_vault`` gives to the vault.
-
-    Replaces: ``credentials.azure_credentials.AzureCredentials``, ``backend.factory.add_backend``,
-        ``security.vault.factory.add_vault``.
-    Kind: mock.
-    Behaviour: ``add_azure_vault`` is called once; the closure it passed to ``add_vault`` is returned.
-    Not exercised: Azure authentication.
-    Scope: function.
-    """
-    mocker.patch("credentials.azure_credentials.AzureCredentials", autospec=True)
-    factory.add_azure_vault()
-    return mock_add_vault.call_args.kwargs["backend_factory"]
-
-
 def test_addvault_valid_returns_loaded_vault(mock_factory_method, mock_vault) -> None:
     assert compare("is", factory.add_vault("s3", backend=1), mock_vault)
 
@@ -97,9 +66,7 @@ def test_addazurevault_valid_backend_factory_builds_one_backend_per_key_vault(
 ) -> None:
     azure_backend_factory("vault-x")
 
-    mock_add_backend.assert_called_once_with(
-        name="azure_vault", credentials=mocker.ANY, vault_name="vault-x"
-    )
+    mock_add_backend.assert_called_once_with(name="azure_vault", credentials=mocker.ANY, vault_name="vault-x")
 
 
 def test_addazurevault_valid_backend_factory_returns_the_backend(azure_backend_factory, mock_add_backend) -> None:
@@ -183,21 +150,6 @@ def test_addsecretvault_valid_returns_secret_vault(mocker, mock_add_vault, mock_
     mocker.patch("security.vault.factory.add_builtin_vault", autospec=True)
 
     assert compare("is", factory.add_secret_vault("s3"), mock_vault)
-
-
-@pytest.fixture
-def mock_factory_function(mocker):
-    """Replace the attribute loader used by ``add_builtin_vault``.
-
-    Replaces: ``security.vault.factory.factory_function``.
-    Kind: mock.
-    Behaviour: returns a builder mock whose result is the string ``"built"``.
-    Not exercised: module attribute lookup.
-    Scope: function.
-    """
-    mock = mocker.patch("security.vault.factory.factory_function", autospec=True)
-    mock.return_value = mocker.create_autospec(lambda **kwargs: None, return_value="built")
-    return mock
 
 
 def test_addbuiltinvault_valid_returns_builder_result(mock_factory_function) -> None:

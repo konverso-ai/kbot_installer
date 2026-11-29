@@ -4,25 +4,9 @@ from unittest.mock import NonCallableMock
 
 import pytest
 from pydantic import ValidationError
-from pytest_mock import MockerFixture
 
 from credentials.oci_credentials import OciCredentials
 from utils.utils_for_unit_tests import compare
-
-
-@pytest.fixture
-def mock_oci(mocker: MockerFixture) -> NonCallableMock:
-    """Patch the ``oci`` SDK as used by ``credentials.oci_credentials``.
-
-    Replaces: credentials.oci_credentials.oci.
-    Kind: mock.
-    Behaviour: the config file holds ``{"user": "u"}``; signers are autospec'd return values.
-    Not exercised: the real OCI config parsing and principal signers.
-    Scope: function (fresh call history per test).
-    """
-    mock = mocker.patch("credentials.oci_credentials.oci", autospec=True)
-    mock.config.from_file.return_value = {"user": "u"}
-    return mock
 
 
 @pytest.mark.parametrize(

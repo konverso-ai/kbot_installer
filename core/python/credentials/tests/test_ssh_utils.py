@@ -10,19 +10,6 @@ from credentials import ssh_utils
 from utils.utils_for_unit_tests import compare
 
 
-@pytest.fixture
-def stub_key_names(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Restrict the recognised SSH key filenames to ``id_test``.
-
-    Replaces: credentials.ssh_utils.DEFAULT_KEY_FILENAMES.
-    Kind: stub.
-    Behaviour: only ``id_test`` counts as a private key file.
-    Not exercised: the real list of default key filenames.
-    Scope: function (monkeypatch is function-scoped).
-    """
-    monkeypatch.setattr(ssh_utils, "DEFAULT_KEY_FILENAMES", ("id_test",))
-
-
 @pytest.mark.parametrize(
     ("environ", "expected"),
     [
@@ -61,9 +48,7 @@ def test_haslocalsshkey_valid_empty_directory(stub_key_names: None, tmp_path: Pa
     assert compare("eq", ssh_utils.has_local_ssh_key(tmp_path), False)
 
 
-def test_haslocalsshkey_valid_defaults_to_home_ssh(
-    stub_key_names: None, tmp_path: Path, mocker: MockerFixture
-) -> None:
+def test_haslocalsshkey_valid_defaults_to_home_ssh(stub_key_names: None, tmp_path: Path, mocker: MockerFixture) -> None:
     """Test the default directory is ``~/.ssh``."""
     (tmp_path / ".ssh").mkdir()
     (tmp_path / ".ssh" / "id_test").touch()

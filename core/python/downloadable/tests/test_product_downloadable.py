@@ -34,25 +34,6 @@ def _clone_writing_description(_name: str, target: Path, **_kwargs: object) -> N
     _touch(Path(target), (XML,))
 
 
-@pytest.fixture
-def make_downloadable(mock_provider, mock_table, mock_ensure_directory):  # noqa: ARG001
-    """Provide a factory building a ProductDownloadable over the mocked provider and table.
-
-    Replaces: nothing (composes mock_provider, mock_table and mock_ensure_directory).
-    Kind: data.
-    Behaviour: dependencies are included only when asked for.
-    Not exercised: real provider, table and directory creation.
-    Scope: function.
-    """
-
-    def _make(product: Product, *, include_dependencies: bool = False) -> ProductDownloadable:
-        return ProductDownloadable(
-            product=product, provider=mock_provider, table=mock_table, include_dependencies=include_dependencies
-        )
-
-    return _make
-
-
 # --- download (single product) ---
 
 

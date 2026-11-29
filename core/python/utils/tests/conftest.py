@@ -12,6 +12,9 @@ from unittest.mock import NonCallableMagicMock
 import httpx
 import pytest
 
+from utils.work_in_progress import Settings
+
+
 # --- async_api_client / streaming_reader / bundle / deps ---
 @pytest.fixture
 def make_tar_gz():
@@ -327,3 +330,24 @@ def restore_kbot_singleton() -> dict[str, int]:
     logger.handlers = original_handlers
     filters.clear()
     filters.update(original_filters)
+
+
+# --- work_in_progress ---
+
+
+@pytest.fixture
+def make_settings() -> Settings:
+    """Settings holding 'port' (int 8080) and 'host' (str 'localhost').
+
+    Replaces: nothing.
+    Kind: data.
+    Behaviour: built from a list of dicts through `Settings.model_validate`.
+    Not exercised: other construction paths.
+    Scope: function (mutable object).
+    """
+    return Settings.model_validate(
+        [
+            {"name": "port", "type": "int", "default": 8080},
+            {"name": "host", "type": "str", "value": "localhost"},
+        ]
+    )

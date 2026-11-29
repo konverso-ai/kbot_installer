@@ -2,24 +2,8 @@
 
 from unittest.mock import NonCallableMock
 
-import pytest
-from pytest_mock import MockerFixture
-
 from credentials.azure_credentials import AzureCredentials
 from utils.utils_for_unit_tests import compare
-
-
-@pytest.fixture
-def mock_default_credential(mocker: MockerFixture) -> NonCallableMock:
-    """Patch ``DefaultAzureCredential`` as used by ``credentials.azure_credentials``.
-
-    Replaces: credentials.azure_credentials.DefaultAzureCredential.
-    Kind: mock.
-    Behaviour: calling the class returns the mock's ``return_value``.
-    Not exercised: the real Azure default credential chain.
-    Scope: function (fresh call history per test).
-    """
-    return mocker.patch("credentials.azure_credentials.DefaultAzureCredential", autospec=True)
 
 
 def test_missingenvvars_valid_returns_empty() -> None:

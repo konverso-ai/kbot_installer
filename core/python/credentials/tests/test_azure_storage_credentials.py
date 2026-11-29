@@ -3,26 +3,9 @@
 from unittest.mock import NonCallableMock
 
 import pytest
-from pytest_mock import MockerFixture
 
 from credentials.azure_storage_credentials import AzureStorageCredentials
 from utils.utils_for_unit_tests import compare
-
-
-@pytest.fixture
-def mock_client_secret(mocker: MockerFixture) -> NonCallableMock:
-    """Patch ``AzureClientSecretCredentials`` as used by ``credentials.azure_storage_credentials``.
-
-    Replaces: credentials.azure_storage_credentials.AzureClientSecretCredentials.
-    Kind: mock.
-    Behaviour: the nested instance reports ``["AZURE_TENANT_ID"]`` missing and returns canned kwargs.
-    Not exercised: the real environment-backed client-secret credentials.
-    Scope: function (fresh call history per test).
-    """
-    mock = mocker.patch("credentials.azure_storage_credentials.AzureClientSecretCredentials", autospec=True)
-    mock.return_value.missing_env_vars.return_value = ["AZURE_TENANT_ID"]
-    mock.return_value.client_secret_kwargs.return_value = {"tenant_id": "t"}
-    return mock
 
 
 def test_credentialtype_valid_defaults_to_default_azure(mock_client_secret: NonCallableMock) -> None:

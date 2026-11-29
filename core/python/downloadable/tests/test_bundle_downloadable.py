@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from unittest.mock import call
 
@@ -10,23 +9,10 @@ import pytest
 
 from downloadable.bundle_downloadable import (
     LOCAL_BUNDLE_FILE_NAME,
-    BundleDownloadable,
     find_latest_bundle_name,
 )
-from storage.base import StorageBackendEnum
 from utils.bundle import Bundle
 from utils.utils_for_unit_tests import compare
-
-BUNDLE_JSON = json.dumps(
-    {
-        "name": "acme-bundle",
-        "version": "1.0.0",
-        "versions": [
-            {"@name": "child", "build": {"branch": "main", "commit": "child-commit"}},
-            {"@name": "parent", "build": {"branch": "main", "commit": "parent-commit"}},
-        ],
-    }
-)
 
 KEYS = (
     "ev-basic-2025.03.0016.json",
@@ -41,33 +27,6 @@ KEYS = (
 )
 
 
-@pytest.fixture
-def make_bundle_downloadable(
-    tmp_path: Path,
-    mock_bundle_storage,
-    mock_build_configured_storage,  # noqa: ARG001
-    mock_add_writer,  # noqa: ARG001
-    mock_bundle_installation_table_cls,  # noqa: ARG001
-    mock_storage_provider_cls,  # noqa: ARG001
-):
-    """Provide a factory building a BundleDownloadable over a stored descriptor.
-
-    Replaces: nothing (composes the mock_* fixtures it depends on).
-    Kind: data.
-    Behaviour: the bundles storage returns BUNDLE_JSON; the factory forwards optional table/verbose.
-    Not exercised: real storage, writing and table rendering.
-    Scope: function.
-    """
-    mock_bundle_storage.get.return_value = BUNDLE_JSON
-
-    def _make(**kwargs: object) -> BundleDownloadable:
-        return BundleDownloadable(
-            storage_name=StorageBackendEnum.S3, name="acme-bundle", installer_dir=tmp_path, **kwargs
-        )
-
-    return _make
-
-
 def test_bundledownloadable_valid_fetches_descriptor_from_bundles_storage(
     make_bundle_downloadable, mock_bundle_storage
 ) -> None:
@@ -78,12 +37,12 @@ def test_bundledownloadable_valid_fetches_descriptor_from_bundles_storage(
 
 
 def test_bundledownloadable_valid_caches_descriptor_locally(
-    make_bundle_downloadable, mock_add_writer, tmp_path: Path
+    make_bundle_downloadable, mock_add_writer, stub_bundle_json: str, tmp_path: Path
 ) -> None:
     """The raw descriptor is cached under the fixed local file name."""
     make_bundle_downloadable()
 
-    mock_add_writer.return_value.write.assert_called_once_with(BUNDLE_JSON, tmp_path / LOCAL_BUNDLE_FILE_NAME)
+    mock_add_writer.return_value.write.assert_called_once_with(stub_bundle_json, tmp_path / LOCAL_BUNDLE_FILE_NAME)
 
 
 def test_bundledownloadable_valid_uses_text_writer(make_bundle_downloadable, mock_add_writer) -> None:

@@ -85,24 +85,6 @@ def test_setting_valid_str_describes_mode(multiple: bool, value: object, expecte
     assert compare("eq", str(Setting(name="port", type="int", value=value, multiple=multiple)), expected)
 
 
-@pytest.fixture
-def make_settings() -> Settings:
-    """Settings holding 'port' (int 8080) and 'host' (str 'localhost').
-
-    Replaces: nothing.
-    Kind: data.
-    Behaviour: built from a list of dicts through `Settings.model_validate`.
-    Not exercised: other construction paths.
-    Scope: function (mutable object).
-    """
-    return Settings.model_validate(
-        [
-            {"name": "port", "type": "int", "default": 8080},
-            {"name": "host", "type": "str", "value": "localhost"},
-        ]
-    )
-
-
 def test_settings_valid_indexes_list_by_name(make_settings: Settings) -> None:
     assert compare("eq", make_settings["port"].value, 8080)
 

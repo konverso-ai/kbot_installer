@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING
 
 import pytest
 
+from downloadable.bundle_downloadable import BundleDownloadable
+from downloadable.product_downloadable import ProductDownloadable
 from git.provider.base import ProviderBase
 from installer_support.installation_table import InstallationTable
-from storage.base import StorageBase
+from storage.base import StorageBackendEnum, StorageBase
 from utils.product.product import Product
 
 if TYPE_CHECKING:
+    from pathlib import Path
     from unittest.mock import NonCallableMagicMock
 
     from pytest_mock import MockerFixture
@@ -174,6 +178,56 @@ def mock_bundle_product_downloadable_cls(mocker: MockerFixture) -> NonCallableMa
     return mocker.patch("downloadable.bundle_downloadable.ProductDownloadable", autospec=True)
 
 
+@pytest.fixture
+def stub_bundle_json() -> str:
+    """Provide the bundle descriptor served by the bundles storage.
+
+    Replaces: nothing.
+    Kind: stub.
+    Behaviour: JSON descriptor of ``acme-bundle`` 1.0.0 with products ``child`` and ``parent``.
+    Not exercised: other descriptor shapes.
+    Scope: function.
+    """
+    return json.dumps(
+        {
+            "name": "acme-bundle",
+            "version": "1.0.0",
+            "versions": [
+                {"@name": "child", "build": {"branch": "main", "commit": "child-commit"}},
+                {"@name": "parent", "build": {"branch": "main", "commit": "parent-commit"}},
+            ],
+        }
+    )
+
+
+@pytest.fixture
+def make_bundle_downloadable(
+    tmp_path: Path,
+    stub_bundle_json: str,
+    mock_bundle_storage,
+    mock_build_configured_storage,  # noqa: ARG001
+    mock_add_writer,  # noqa: ARG001
+    mock_bundle_installation_table_cls,  # noqa: ARG001
+    mock_storage_provider_cls,  # noqa: ARG001
+):
+    """Provide a factory building a BundleDownloadable over a stored descriptor.
+
+    Replaces: nothing (composes the mock_* fixtures it depends on).
+    Kind: data.
+    Behaviour: the bundles storage returns stub_bundle_json; the factory forwards optional table/verbose.
+    Not exercised: real storage, writing and table rendering.
+    Scope: function.
+    """
+    mock_bundle_storage.get.return_value = stub_bundle_json
+
+    def _make(**kwargs: object) -> BundleDownloadable:
+        return BundleDownloadable(
+            storage_name=StorageBackendEnum.S3, name="acme-bundle", installer_dir=tmp_path, **kwargs
+        )
+
+    return _make
+
+
 # --- product_downloadable ---
 
 
@@ -259,3 +313,22 @@ def mock_merge(mocker: MockerFixture) -> NonCallableMagicMock:
     Scope: function (patch undone after each test).
     """
     return mocker.patch.object(Product, "merge", autospec=True)
+
+
+@pytest.fixture
+def make_downloadable(mock_provider, mock_table, mock_ensure_directory):  # noqa: ARG001
+    """Provide a factory building a ProductDownloadable over the mocked provider and table.
+
+    Replaces: nothing (composes mock_provider, mock_table and mock_ensure_directory).
+    Kind: data.
+    Behaviour: dependencies are included only when asked for.
+    Not exercised: real provider, table and directory creation.
+    Scope: function.
+    """
+
+    def _make(product: Product, *, include_dependencies: bool = False) -> ProductDownloadable:
+        return ProductDownloadable(
+            product=product, provider=mock_provider, table=mock_table, include_dependencies=include_dependencies
+        )
+
+    return _make
