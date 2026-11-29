@@ -126,13 +126,17 @@ def installed_product(env: Environment, directory: str, name: str, type_: str) -
     write_product(env, directory, name, type_, [])
 
 
-@given(step('the installer directory "{directory}" holds the product "{name}" of type "{type_}" with parents "{parents}"'))
+@given(
+    step('the installer directory "{directory}" holds the product "{name}" of type "{type_}" with parents "{parents}"')
+)
 def installed_product_with_parents(env: Environment, directory: str, name: str, type_: str, parents: str) -> None:
     """Create a product folder declaring its parents."""
     write_product(env, directory, name, type_, names(parents))
 
 
-@given(step('the product "{name}" in "{directory}" was downloaded from storage at commit "{commit}" of branch "{branch}"'))
+@given(
+    step('the product "{name}" in "{directory}" was downloaded from storage at commit "{commit}" of branch "{branch}"')
+)
 def downloaded_product(env: Environment, name: str, directory: str, commit: str, branch: str) -> None:
     """Add the description.json a storage download leaves next to description.xml."""
     product_dir = env.path(directory) / name
@@ -289,7 +293,11 @@ def table_shows_details(env: Environment, product: str, provider: str, status: s
     assert [product, provider, status, details] in rows, rows
 
 
-@then(step('the download table does not show "{product}" from "{provider}" with status "{status}" and details "{details}"'))
+@then(
+    step(
+        'the download table does not show "{product}" from "{provider}" with status "{status}" and details "{details}"'
+    )
+)
 def table_lacks_details(env: Environment, product: str, provider: str, status: str, details: str) -> None:
     """Check no download table row is left for a product."""
     rows = table_rows(env)
@@ -416,7 +424,6 @@ def program_exits(env: Environment, program: str, code: int) -> None:
     env.procs.on(program, code)
 
 
-
 @given(step("port {port:d} on localhost is used by process {pid:d}"))
 def port_in_use(env: Environment, port: int, pid: int) -> None:
     """Make another process listen on a local port."""
@@ -500,7 +507,6 @@ def password_verifies(env: Environment, login: str, db: str, password: str) -> N
     stored = find_database(env, db).users.get(login)
     assert stored is not None, f"no password stored for {login!r}"
     assert safe_encrypt(password, stored) == stored
-
 
 
 @then(step('the database "{db}" exists, owned by "{user}"'))

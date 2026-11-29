@@ -167,3 +167,26 @@ def bundle_installer_dir(installer_dir: Path) -> Path:
     installer_dir.mkdir()
     (installer_dir / LOCAL_BUNDLE_FILE_NAME).write_text("{}", encoding="utf-8")
     return installer_dir
+
+
+@pytest.fixture
+def call_log(mocker, mock_commands):
+    """Provide a manager recording, in order, the calls made to the side-effecting collaborators.
+
+    Replaces: nothing more than mock_commands (attaches its mocks to one parent mock).
+    Kind: mock.
+    Behaviour: ``call_log.mock_calls`` names are "backup", "scripts", "kbot", "apply", "relink",
+    "requirements", "rebuild", "destroy" for the matching collaborator calls.
+    Not exercised: the effect of the recorded calls.
+    Scope: function (extends mock_commands).
+    """
+    manager = mocker.NonCallableMagicMock()
+    manager.attach_mock(mock_commands.database.backup, "backup")
+    manager.attach_mock(mock_commands.database.destroy, "destroy")
+    manager.attach_mock(mock_commands.database.rebuild_from_backup, "rebuild")
+    manager.attach_mock(mock_commands.run_workarea_script, "scripts")
+    manager.attach_mock(mock_commands.run_kbot_command, "kbot")
+    manager.attach_mock(mock_commands.upgradable.apply, "apply")
+    manager.attach_mock(mock_commands.WorkareaUpdatable, "relink")
+    manager.attach_mock(mock_commands.install_product_python_requirements, "requirements")
+    return manager

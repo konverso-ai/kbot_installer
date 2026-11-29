@@ -421,7 +421,9 @@ class FakeCursor:
         elif database is None:
             msg = f"FakeDb: unsupported statement outside a kbot database: {statement}"
             raise AssertionError(msg)
-        elif statement.startswith("UPDATE users_im_account SET pwd = %s WHERE user_id = (SELECT user_id FROM users WHERE user_name = 'admin')"):
+        elif statement.startswith(
+            "UPDATE users_im_account SET pwd = %s WHERE user_id = (SELECT user_id FROM users WHERE user_name = 'admin')"
+        ):
             if "admin" in database.users:
                 database.users["admin"] = str(params[0])
                 self.rowcount = 1
