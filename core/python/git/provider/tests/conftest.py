@@ -7,6 +7,7 @@ import pytest
 
 from credentials.base import AuthCredentialsBase
 from git.provider.base import ProviderBase
+from git.provider.config import ProvidersConfig
 from git.provider.utils import FileInfo
 from git.versioner import VersionerBase
 from storage.base import StorageBase
@@ -319,4 +320,26 @@ def mock_selector_deps(mocker):
     return SimpleNamespace(
         build=mocker.patch("git.provider.factory._build_provider", autospec=True, side_effect=build),
         add_provider=mocker.patch("git.provider.factory.add_provider", autospec=True),
+    )
+
+
+# --- config ---
+@pytest.fixture
+def make_providers_config() -> ProvidersConfig:
+    """Provide a ProvidersConfig with ``github`` (ssh) and ``bitbucket`` (basic) providers.
+
+    Replaces: nothing.
+    Kind: data.
+    Behaviour: storage section filled with minimal valid values.
+    Not exercised: nothing hidden (pure pydantic model).
+    Scope: function.
+    """
+    return ProvidersConfig.model_validate(
+        {
+            "provider": {
+                "github": {"auth_type": "ssh", "branches": ["main"]},
+                "bitbucket": {"branches": ["master", "dev"]},
+            },
+            "storage": {"nexus": {"domain": "d", "repository": "r"}, "s3": {"bucket_name": "b"}, "azure": {"account_url": "u", "container_name": "c"}, "oci": {"bucket_name": "b", "namespace_name": "n"}},
+        }
     )

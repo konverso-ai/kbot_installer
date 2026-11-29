@@ -18,27 +18,6 @@ _STORAGE = {
 }
 
 
-@pytest.fixture
-def make_providers_config() -> ProvidersConfig:
-    """Provide a ProvidersConfig with ``github`` (ssh) and ``bitbucket`` (basic) providers.
-
-    Replaces: nothing.
-    Kind: data.
-    Behaviour: storage section filled with minimal valid values.
-    Not exercised: nothing hidden (pure pydantic model).
-    Scope: function.
-    """
-    return ProvidersConfig.model_validate(
-        {
-            "provider": {
-                "github": {"auth_type": "ssh", "branches": ["main"]},
-                "bitbucket": {"branches": ["master", "dev"]},
-            },
-            "storage": _STORAGE,
-        }
-    )
-
-
 def test_providerconfig_valid_applies_defaults() -> None:
     """kwargs defaults to empty and auth_type to basic."""
     provider = ProviderConfig(branches=["main"])
