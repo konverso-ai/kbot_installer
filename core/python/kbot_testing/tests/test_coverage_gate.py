@@ -47,9 +47,16 @@ def test_main_valid_returns_gate_status(write_coverage, contexts, argv, expected
     assert compare("eq", main(argv), expected)
 
 
-def test_main_valid_skips_pending_modules(gate_project, write_coverage) -> None:
-    write_coverage({"": {"pkg/a.py": [1], "pkg/b.py": [1]}, A_TEST: {"pkg/a.py": [2]}})
-    (gate_project / ".pending-tests.txt").write_text("pkg/b.py\n", encoding="utf-8")
+@pytest.mark.parametrize(
+    ("contexts", "pending"),
+    [
+        pytest.param({"": {"pkg/a.py": [1], "pkg/b.py": [1]}, A_TEST: {"pkg/a.py": [2]}}, "pkg/b.py\n", id="one-pending"),
+        pytest.param({"": {"pkg/a.py": [1, 2]}}, "pkg/a.py\npkg/b.py\n", id="all-pending-without-test-contexts"),
+    ],
+)
+def test_main_valid_skips_pending_modules(gate_project, write_coverage, contexts, pending) -> None:
+    write_coverage(contexts)
+    (gate_project / ".pending-tests.txt").write_text(pending, encoding="utf-8")
 
     assert compare("eq", main([]), 0)
 

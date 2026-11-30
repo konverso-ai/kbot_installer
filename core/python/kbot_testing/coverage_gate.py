@@ -87,7 +87,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     cov.load()
     data = cov.get_data()
     contexts = data.measured_contexts()
-    if data.measured_files() and not contexts - {""}:
+    if modules and data.measured_files() and not contexts - {""}:
         print("coverage data has no test contexts: run pytest with --cov-context=test", file=sys.stderr)  # noqa: T201
         return _EXIT_USAGE
     tests_by_module = _test_files_by_module(contexts, root)
