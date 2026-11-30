@@ -153,8 +153,6 @@ omit = [
     "*/utils/kbot.py",
     "*/setup_workarea.py",
     "*/work_in_progress.py",
-    # Excluded from test collection (pytest.ini norecursedirs).
-    "core/python/interactivity/*",
 ]
 # C tracer: sys.monitoring records a line only once per process, so it misses lines a test re-runs after
 # collection and the per-module gate (--cov-context=test) would not credit them to the module's own test.
