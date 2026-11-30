@@ -69,8 +69,8 @@ uvx tox -e py312-deps         # deptry . (unused/missing dependency check)
 ```
 
 Type checking uses `ty` (see `[tool.ty]` in `pyproject.toml`); linting is `ruff check` (rules:
-`select = ["ALL"]` with specific ignores in `ruff.toml`) plus `pylint --errors-only`. Tests, examples,
-and the legacy `deps.py` script are excluded from lint/typecheck — check `ruff.toml` and `pyproject.toml`
+`select = ["ALL"]` with specific ignores in `ruff.toml`) plus `pylint --errors-only`. Tests, examples
+and a few legacy modules are excluded from lint/typecheck — check `ruff.toml` and `pyproject.toml`
 (`[tool.ty.src].exclude`, `[tool.deptry]`) before assuming a file should be clean.
 
 ## Architecture

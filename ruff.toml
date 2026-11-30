@@ -13,7 +13,6 @@ cache-dir = "/tmp/ruff_cache"
 
 exclude = [
     "core/python/utils/bundle.py",
-    "core/python/utils/deps.py",
     "core/python/utils/bucket_storage",
     "core/python/utils/work_in_progress.py",
     "core/python/tools/tries.py",

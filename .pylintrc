@@ -6,7 +6,6 @@ ignore=
     tests,
     installer_tests,
     conftest.py,
-    deps.py,
     examples.py,
     simple_examples.py
 ignore-paths =

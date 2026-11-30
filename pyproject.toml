@@ -97,7 +97,6 @@ dev = [
 [tool.deptry]
 extend_exclude = [
     "installer_tests",
-    "core/python/utils/deps.py",
 ]
 known_first_party = [
     "auth",
