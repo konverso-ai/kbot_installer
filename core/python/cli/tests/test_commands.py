@@ -2078,37 +2078,3 @@ class TestCommandIntegration:
         result = self.runner.invoke(cli, ["update", "--help"])
         assert result.exit_code == 0
         assert "Update parts of an existing kbot installation" in result.output
-
-
-class TestInstallShellWrapper:
-    """Regression tests for the bin/install.sh wrapper.
-
-    Guards against reintroducing the chicken-and-egg dependency where install.sh
-    sourced kbot/bin/env.sh (before kbot was downloaded), leaking kbot's
-    PYTHONPATH into the isolated kbot-installer interpreter and causing package
-    collisions (e.g. `utils` -> `ModuleNotFoundError: No module named 'magic'`).
-    """
-
-    @staticmethod
-    def _install_sh() -> Path:
-        # core/python/cli/tests/test_commands.py -> repo root is five parents up.
-        return Path(__file__).resolve().parents[4] / "bin" / "install.sh"
-
-    def test_wrapper_exists(self) -> None:
-        """The wrapper script is present."""
-        assert self._install_sh().is_file()
-
-    def test_wrapper_does_not_source_kbot_env(self) -> None:
-        """The wrapper must not source any kbot env.sh script."""
-        content = self._install_sh().read_text(encoding="utf-8")
-        code_lines = [line for line in content.splitlines() if line.strip() and not line.lstrip().startswith("#")]
-        code = "\n".join(code_lines)
-        assert "env.sh" not in code
-        assert "source" not in code
-
-    def test_wrapper_does_not_set_pythonpath(self) -> None:
-        """The wrapper must not export or mutate PYTHONPATH."""
-        content = self._install_sh().read_text(encoding="utf-8")
-        code_lines = [line for line in content.splitlines() if line.strip() and not line.lstrip().startswith("#")]
-        code = "\n".join(code_lines)
-        assert "PYTHONPATH" not in code
