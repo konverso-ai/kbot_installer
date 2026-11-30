@@ -247,7 +247,7 @@ def mock_pull_steps(mocker: MockerFixture):
     Not exercised: real stashing, fetching and merging.
     Scope: function (call history is asserted per test).
     """
-    steps = mocker.MagicMock()
+    steps = mocker.NonCallableMagicMock(spec_set=["stash", "pull", "apply"])
     steps.stash = mocker.patch.object(DulwichVersioner, "stash", autospec=True, return_value=True)
     steps.pull = mocker.patch.object(
         DulwichVersioner, "pull", autospec=True, return_value=PullResult(new_commit_id="n")

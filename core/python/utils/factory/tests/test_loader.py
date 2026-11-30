@@ -81,7 +81,7 @@ def test_factoryclass_invalid_propagates_import_error(
 def test_factoryobject_valid_returns_instance(
     mocker, mock_factory_function, mock_build_module_name, mock_build_class_name
 ) -> None:
-    cls = mocker.Mock(return_value="instance")
+    cls = mocker.create_autospec(lambda **kwargs: None, return_value="instance")
     mock_factory_function.return_value = cls
     assert compare("eq", factory_object("name", "pkg", a=1), "instance")
 
@@ -89,7 +89,7 @@ def test_factoryobject_valid_returns_instance(
 def test_factoryobject_valid_passes_kwargs_to_constructor(
     mocker, mock_factory_function, mock_build_module_name, mock_build_class_name
 ) -> None:
-    cls = mocker.Mock()
+    cls = mocker.create_autospec(lambda **kwargs: None)
     mock_factory_function.return_value = cls
     factory_object("name", "pkg", a=1, b=2)
     cls.assert_called_once_with(a=1, b=2)
@@ -98,7 +98,7 @@ def test_factoryobject_valid_passes_kwargs_to_constructor(
 def test_factoryobject_valid_looks_up_package_module_and_class(
     mocker, mock_factory_function, mock_build_module_name, mock_build_class_name
 ) -> None:
-    mock_factory_function.return_value = mocker.Mock()
+    mock_factory_function.return_value = mocker.create_autospec(lambda **kwargs: None)
     factory_object("name", "pkg")
     mock_factory_function.assert_called_once_with("pkg.mod_pkg", "ModPkg")
 
@@ -106,7 +106,7 @@ def test_factoryobject_valid_looks_up_package_module_and_class(
 def test_factoryobject_invalid_propagates_constructor_type_error(
     mocker, mock_factory_function, mock_build_module_name, mock_build_class_name
 ) -> None:
-    mock_factory_function.return_value = mocker.Mock(side_effect=TypeError("bad"))
+    mock_factory_function.return_value = mocker.create_autospec(lambda **kwargs: None, side_effect=TypeError("bad"))
     with pytest.raises(TypeError):
         factory_object("name", "pkg", bad=1)
 
