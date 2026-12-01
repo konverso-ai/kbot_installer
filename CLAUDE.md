@@ -42,7 +42,8 @@ make format              # ruff format .
 make lint                # ruff check . (no fixes)
 make lint-fix            # ruff check --fix .
 make check                # format then lint
-make test                # unit tests: pytest -n auto, random order, strict checks, then the 90% per-module coverage gate
+make test                # unit tests: pytest -n logical, random order, strict checks (no coverage)
+make coverage            # the same with coverage, then the 90% per-module gate (Coverage workflow, on demand)
 make test PYTEST_ARGS="core/python/auth --randomly-seed=1"   # scope or replay an order
 make test UV_RUN="uv run --no-sync"   # keep a venv you overlaid locally (no re-sync on uv.lock)
 make test-integration    # tests under tests/integration/ (marker integration), serially
@@ -207,7 +208,7 @@ The rules are enforced by `kbot_testing` (shipped in this wheel and loaded by th
 of every Konverso repository): `kbot_testing.plugin` (collection errors for rule violations,
 `ForbiddenSideEffect` on network/database/sub-process use in unit tests, `os.environ` restored after
 each test, parent-product guard, `import_isolated` fixture), `python -m kbot_testing.coverage_gate`
-(run by `make test`) and `python -m kbot_testing.ratchet --base origin/<base>` (CI). Modules and
+(run by `make coverage`, on demand in the Coverage workflow) and `python -m kbot_testing.ratchet --base origin/<base>` (CI). Modules and
 test files listed in `.pending-tests.txt` are not yet compliant and are exempt; the list may only
 shrink, and `fail_under` in `[tool.coverage.report]` of `pyproject.toml` may only rise.
 
