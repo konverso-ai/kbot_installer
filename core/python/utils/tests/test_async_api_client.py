@@ -1,433 +1,259 @@
 """Tests for utils.async_api_client module."""
 
 import io
-import tarfile
-from collections.abc import Callable, Iterator
+import json
 from pathlib import Path
-from unittest.mock import patch
 
 import httpx
 import pytest
-from pydantic import SecretStr
-
-from auth.http.bearer_auth import BearerAuth
 from utils.async_api_client import AsyncAPIClient
 from utils.utils_for_unit_tests import compare
 
-Handler = Callable[[httpx.Request], httpx.Response]
+URL = "https://example.com"
+OK = {"ok": True}
 
 
-def _patched_async_client(handler: Handler):
-    class _PatchedAsyncClient(httpx.AsyncClient):
-        def __init__(self, *args, **kwargs):
-            kwargs["transport"] = httpx.MockTransport(handler)
-            super().__init__(*args, **kwargs)
+def _json_ok(_request: httpx.Request) -> httpx.Response:
+    return httpx.Response(200, json=OK)
 
-    return patch("utils.async_api_client.httpx.AsyncClient", _PatchedAsyncClient)
+
+def _status(code: int):
+    return lambda _request: httpx.Response(code)
+
+
+async def _value(value: int) -> int:
+    return value
+
+
+async def _fail() -> int:
+    msg = "boom"
+    raise ValueError(msg)
 
 
 @pytest.mark.parametrize(
-    "base_url, prefix, expected_base_url",
+    ("base_url", "prefix", "expected_base_url"),
     [
-        ("https://example.com", "api", "https://example.com/api"),
-        ("https://example.com", "", "https://example.com"),
+        (URL, "api", f"{URL}/api"),
+        (URL, "", URL),
     ],
 )
 @pytest.mark.asyncio
-async def test_asyncapiclient_valid_builds_base_url(
-    base_url: str, prefix: str, expected_base_url: str
-) -> None:
-    seen: dict[str, object] = {}
+async def test_aenter_valid_builds_base_url(mocker, base_url, prefix, expected_base_url) -> None:
+    mock_client = mocker.patch("utils.async_api_client.httpx.AsyncClient", autospec=True)
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={})
+    async with AsyncAPIClient(base_url, prefix=prefix):
+        pass
 
-    class _CapturingAsyncClient(httpx.AsyncClient):
-        def __init__(self, *args, **kwargs):
-            seen["base_url"] = kwargs.get("base_url")
-            kwargs["transport"] = httpx.MockTransport(handler)
-            super().__init__(*args, **kwargs)
-
-    with patch("utils.async_api_client.httpx.AsyncClient", _CapturingAsyncClient):
-        async with AsyncAPIClient(base_url, prefix=prefix):
-            pass
-
-    assert compare("eq", seen["base_url"], expected_base_url)
+    assert compare("eq", mock_client.call_args.kwargs["base_url"], expected_base_url)
 
 
 @pytest.mark.asyncio
-async def test_aenter_valid_passes_auth_and_client_options() -> None:
-    auth = BearerAuth(secret=SecretStr("token"))
-    seen: dict[str, object] = {}
+async def test_aenter_valid_passes_auth_and_client_options(mocker) -> None:
+    mock_client = mocker.patch("utils.async_api_client.httpx.AsyncClient", autospec=True)
+    auth = httpx.BasicAuth("user", "pass")
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={})
+    async with AsyncAPIClient(URL, prefix="", auth=auth):
+        pass
 
-    class _CapturingAsyncClient(httpx.AsyncClient):
-        def __init__(self, *args, **kwargs):
-            seen.update(kwargs)
-            kwargs.pop("auth", None)
-            kwargs["transport"] = httpx.MockTransport(handler)
-            super().__init__(*args, **kwargs)
-
-    with patch("utils.async_api_client.httpx.AsyncClient", _CapturingAsyncClient):
-        async with AsyncAPIClient("https://example.com", prefix="", auth=auth) as client:
-            assert compare("eq", type(client), AsyncAPIClient)
-
-    assert compare("eq", seen["auth"], auth)
-    assert compare("eq", seen["timeout"], 30)
-    assert compare("eq", seen["follow_redirects"], True)
+    mock_client.assert_called_once_with(
+        base_url=URL, auth=auth, timeout=30, follow_redirects=True
+    )
 
 
 @pytest.mark.asyncio
-async def test_aexit_valid_closes_client() -> None:
-    closed: list[bool] = []
+async def test_aenter_valid_returns_self(mocker) -> None:
+    mocker.patch("utils.async_api_client.httpx.AsyncClient", autospec=True)
+    client = AsyncAPIClient(URL, prefix="")
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={})
+    async with client as entered:
+        pass
 
-    class _TrackingAsyncClient(httpx.AsyncClient):
-        def __init__(self, *args, **kwargs):
-            kwargs["transport"] = httpx.MockTransport(handler)
-            super().__init__(*args, **kwargs)
-
-        async def aclose(self) -> None:
-            closed.append(True)
-            await super().aclose()
-
-    with patch("utils.async_api_client.httpx.AsyncClient", _TrackingAsyncClient):
-        async with AsyncAPIClient("https://example.com", prefix=""):
-            pass
-
-    assert compare("eq", closed, [True])
+    assert compare("is", entered, client)
 
 
 @pytest.mark.asyncio
-async def test_get_valid_returns_json() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.method == "GET" and request.url.path == "/items":
-            return httpx.Response(200, json={"id": 1})
-        return httpx.Response(404)
+async def test_aexit_valid_closes_client(mocker) -> None:
+    mock_client = mocker.patch("utils.async_api_client.httpx.AsyncClient", autospec=True)
 
-    with _patched_async_client(handler):
-        async with AsyncAPIClient("https://example.com", prefix="") as client:
-            result = await client.get("items", params={"q": "x"})
+    async with AsyncAPIClient(URL, prefix=""):
+        pass
 
-    assert compare("eq", result, {"id": 1})
+    mock_client.return_value.aclose.assert_awaited_once_with()
 
 
 @pytest.mark.asyncio
-async def test_head_valid_returns_empty_dict() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.method == "HEAD" and request.url.path == "/items":
-            return httpx.Response(200)
-        return httpx.Response(404)
+async def test_aexit_valid_without_client_returns_none() -> None:
+    client = AsyncAPIClient(URL, prefix="")
 
-    with _patched_async_client(handler):
-        async with AsyncAPIClient("https://example.com", prefix="") as client:
-            result = await client.head("items")
-
-    assert compare("eq", result, {})
-
-
-@pytest.mark.asyncio
-async def test_post_valid_returns_json() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.method == "POST" and request.url.path == "/items":
-            return httpx.Response(201, json={"created": True})
-        return httpx.Response(404)
-
-    with _patched_async_client(handler):
-        async with AsyncAPIClient("https://example.com", prefix="") as client:
-            result = await client.post("items", {"name": "alice"})
-
-    assert compare("eq", result, {"created": True})
-
-
-@pytest.mark.asyncio
-async def test_put_valid_returns_json() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.method == "PUT" and request.url.path == "/items/1":
-            return httpx.Response(200, json={"updated": True})
-        return httpx.Response(404)
-
-    with _patched_async_client(handler):
-        async with AsyncAPIClient("https://example.com", prefix="") as client:
-            result = await client.put("items/1", {"name": "bob"})
-
-    assert compare("eq", result, {"updated": True})
-
-
-@pytest.mark.asyncio
-async def test_patch_valid_returns_json() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.method == "PATCH" and request.url.path == "/items/1":
-            return httpx.Response(200, json={"patched": True})
-        return httpx.Response(404)
-
-    with _patched_async_client(handler):
-        async with AsyncAPIClient("https://example.com", prefix="") as client:
-            result = await client.patch("items/1", {"name": "carol"})
-
-    assert compare("eq", result, {"patched": True})
-
-
-@pytest.mark.asyncio
-async def test_delete_valid_returns_empty_dict_on_204() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.method == "DELETE" and request.url.path == "/items/1":
-            return httpx.Response(204)
-        return httpx.Response(404)
-
-    with _patched_async_client(handler):
-        async with AsyncAPIClient("https://example.com", prefix="") as client:
-            result = await client.delete("items/1")
-
-    assert compare("eq", result, {})
-
-
-@pytest.mark.asyncio
-async def test_delete_valid_returns_json_on_body() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.method == "DELETE" and request.url.path == "/items/1":
-            return httpx.Response(200, json={"deleted": True})
-        return httpx.Response(404)
-
-    with _patched_async_client(handler):
-        async with AsyncAPIClient("https://example.com", prefix="") as client:
-            result = await client.delete("items/1")
-
-    assert compare("eq", result, {"deleted": True})
-
-
-@pytest.mark.asyncio
-async def test_postform_valid_posts_multipart_without_none_fields() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        body = request.content.decode(errors="replace")
-        assert request.headers["content-type"].startswith("multipart/form-data")
-        assert 'name="ufile"' in body
-        assert 'name="override"' in body
-        assert 'name="folder_uuid"' not in body
-        assert request.extensions["timeout"]["read"] == 99
-        return httpx.Response(201, json={"uuid": "f"})
-
-    with _patched_async_client(handler):
-        async with AsyncAPIClient("https://example.com", prefix="") as client:
-            response = await client.post_form(
-                "files/",
-                data={"folder_uuid": None, "override": True},
-                files={"ufile": io.BytesIO(b"x")},
-                timeout=99,
-            )
-
-    assert compare("eq", response.status_code, 201)
-
-
-@pytest.mark.asyncio
-async def test_postform_valid_returns_204_without_parsing() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert request.content == b"state=s&url=u"
-        return httpx.Response(204)
-
-    with _patched_async_client(handler):
-        async with AsyncAPIClient("https://example.com", prefix="") as client:
-            response = await client.post_form("oauth2/save", data={"state": "s", "url": "u"})
-
-    assert compare("eq", response.status_code, 204)
-
-
-@pytest.mark.asyncio
-async def test_postform_invalid_raises_httpstatuserror() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(500)
-
-    with _patched_async_client(handler):
-        async with AsyncAPIClient("https://example.com", prefix="") as client:
-            with pytest.raises(httpx.HTTPStatusError):
-                await client.post_form("scan", files={"ufile": io.BytesIO(b"x")})
-
-
-@pytest.mark.asyncio
-async def test_getmultiple_valid_returns_parallel_results() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.method == "GET":
-            name = request.url.path.strip("/")
-            return httpx.Response(200, json={"name": name})
-        return httpx.Response(404)
-
-    with _patched_async_client(handler):
-        async with AsyncAPIClient("https://example.com", prefix="") as client:
-            results = await client.get_multiple(iter(["a", "b"]))
-
-    assert compare("eq", results, [{"name": "a"}, {"name": "b"}])
-
-
-@pytest.mark.asyncio
-async def test_postmultiple_valid_returns_parallel_results() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.method == "POST":
-            return httpx.Response(201, json={"ok": True})
-        return httpx.Response(404)
-
-    with _patched_async_client(handler):
-        async with AsyncAPIClient("https://example.com", prefix="") as client:
-            results = await client.post_multiple(
-                iter([("users", {"name": "alice"}), ("users", {"name": "bob"})])
-            )
-
-    assert compare("eq", results, [{"ok": True}, {"ok": True}])
-
-
-@pytest.mark.asyncio
-async def test_postmultiplesemaphore_valid_runs_coroutines() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={})
-
-    async def task(value: int) -> int:
-        return value
-
-    with _patched_async_client(handler):
-        async with AsyncAPIClient("https://example.com", prefix="") as client:
-            results = await client.post_multiple_semaphore(
-                [task(1), task(2)],
-                max_concurrent=1,
-            )
-
-    assert compare("eq", results, [1, 2])
-
-
-@pytest.mark.asyncio
-async def test_postmultiplebatches_valid_processes_batches() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={})
-
-    async def task(value: int) -> int:
-        return value
-
-    with _patched_async_client(handler):
-        async with AsyncAPIClient("https://example.com", prefix="") as client:
-            results = await client.post_multiple_batches(
-                [task(1), task(2), task(3)],
-                max_concurrent=2,
-                batch_size=2,
-            )
-
-    assert compare("eq", results, [1, 2, 3])
-
-
-@pytest.mark.asyncio
-async def test_uploadfile_valid_posts_multipart(tmp_path: Path) -> None:
-    file_path = tmp_path / "sample.txt"
-    file_path.write_text("content", encoding="utf-8")
-    seen: dict[str, object] = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.method == "POST" and request.url.path == "/files/":
-            seen["folder_uuid"] = request.read().decode("utf-8", errors="replace")
-            return httpx.Response(201, json={"uploaded": True})
-        return httpx.Response(404)
-
-    with _patched_async_client(handler):
-        async with AsyncAPIClient("https://example.com", prefix="") as client:
-            response = await client.upload_file(
-                str(file_path),
-                folder_uuid="folder-1",
-                override=False,
-            )
-
-    assert compare("eq", response.status_code, 201)
-    assert compare("in", "folder-1", seen["folder_uuid"])
-
-
-def _build_tar_gz(content: bytes, name: str = "hello.txt") -> bytes:
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
-        info = tarfile.TarInfo(name=name)
-        info.size = len(content)
-        tar.addfile(info, io.BytesIO(content))
-    return buffer.getvalue()
-
-
-@pytest.mark.asyncio
-async def test_downloadfile_valid_writes_streamed_content(tmp_path: Path) -> None:
-    destination = tmp_path / "downloaded.bin"
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.method == "GET" and request.url.path == "/files/1":
-            return httpx.Response(200, content=b"file-content")
-        return httpx.Response(404)
-
-    with _patched_async_client(handler):
-        async with AsyncAPIClient("https://example.com", prefix="") as client:
-            response = await client.download_file(str(destination), "files/1")
-
-    assert compare("eq", response.status_code, 200)
-    assert compare("eq", destination.read_bytes(), b"file-content")
-
-
-@pytest.mark.asyncio
-async def test_downloadto_valid_writes_streamed_content() -> None:
-    stream = io.BytesIO()
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.method == "GET" and request.url.path == "/files/1":
-            return httpx.Response(200, content=b"file-content")
-        return httpx.Response(404)
-
-    with _patched_async_client(handler):
-        async with AsyncAPIClient("https://example.com", prefix="") as client:
-            response = await client.download_to(stream, "files/1")
-
-    assert compare("eq", response.status_code, 200)
-    assert compare("eq", stream.getvalue(), b"file-content")
-
-
-@pytest.mark.asyncio
-async def test_downloadanduntarfile_valid_extracts_streamed_archive(tmp_path: Path) -> None:
-    target_dir = tmp_path / "extracted"
-    archive = _build_tar_gz(b"hello", name="hello.txt")
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.method == "GET" and request.url.path == "/archives/pkg.tar.gz":
-            return httpx.Response(200, content=archive)
-        return httpx.Response(404)
-
-    with _patched_async_client(handler):
-        async with AsyncAPIClient("https://example.com", prefix="") as client:
-            await client.download_and_untar_file(target_dir, "archives/pkg.tar.gz")
-
-    extracted = target_dir / "hello.txt"
-    assert compare("eq", extracted.read_bytes(), b"hello")
-
-
-@pytest.mark.asyncio
-async def test_downloadfile_invalid_raises_on_http_error(tmp_path: Path) -> None:
-    destination = tmp_path / "downloaded.bin"
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(404)
-
-    with _patched_async_client(handler):
-        async with AsyncAPIClient("https://example.com", prefix="") as client:
-            with pytest.raises(httpx.HTTPStatusError):
-                await client.download_file(str(destination), "files/missing")
-
-
-@pytest.mark.asyncio
-async def test_downloadanduntarfile_invalid_raises_on_http_error(tmp_path: Path) -> None:
-    target_dir = tmp_path / "extracted"
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(404)
-
-    with _patched_async_client(handler):
-        async with AsyncAPIClient("https://example.com", prefix="") as client:
-            with pytest.raises(httpx.HTTPStatusError):
-                await client.download_and_untar_file(target_dir, "archives/missing.tar.gz")
+    assert compare("is", await client.__aexit__(None, None, None), None)
 
 
 @pytest.mark.parametrize(
-    "method_name, args",
+    ("method_name", "args", "expected"),
+    [
+        pytest.param("get", ("items",), OK, id="get"),
+        pytest.param("head", ("items",), {}, id="head"),
+        pytest.param("post", ("items", {"a": 1}), OK, id="post"),
+        pytest.param("put", ("items", {"a": 1}), OK, id="put"),
+        pytest.param("patch", ("items", {"a": 1}), OK, id="patch"),
+        pytest.param("delete", ("items",), OK, id="delete-body"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_asyncapiclient_valid_returns_decoded_response(fake_http, method_name, args, expected) -> None:
+    fake_http(_json_ok)
+
+    async with AsyncAPIClient(URL, prefix="") as client:
+        result = await getattr(client, method_name)(*args)
+
+    assert compare("eq", result, expected)
+
+
+@pytest.mark.parametrize(
+    ("method_name", "args", "expected"),
+    [
+        pytest.param("get", ("items",), ("GET", "/items"), id="get"),
+        pytest.param("head", ("items",), ("HEAD", "/items"), id="head"),
+        pytest.param("post", ("items", {"a": 1}), ("POST", "/items"), id="post"),
+        pytest.param("put", ("items/1", {"a": 1}), ("PUT", "/items/1"), id="put"),
+        pytest.param("patch", ("items/1", {"a": 1}), ("PATCH", "/items/1"), id="patch"),
+        pytest.param("delete", ("items/1",), ("DELETE", "/items/1"), id="delete"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_asyncapiclient_valid_sends_expected_request(fake_http, method_name, args, expected) -> None:
+    requests = fake_http(_json_ok)
+
+    async with AsyncAPIClient(URL, prefix="") as client:
+        await getattr(client, method_name)(*args)
+
+    assert compare("eq", (requests[0].method, requests[0].url.path), expected)
+
+
+@pytest.mark.parametrize("method_name", ["post", "put", "patch"])
+@pytest.mark.asyncio
+async def test_asyncapiclient_valid_sends_json_body(fake_http, method_name) -> None:
+    requests = fake_http(_json_ok)
+
+    async with AsyncAPIClient(URL, prefix="") as client:
+        await getattr(client, method_name)("items", {"name": "alice"})
+
+    assert compare("eq", json.loads(requests[0].content), {"name": "alice"})
+
+
+@pytest.mark.asyncio
+async def test_get_valid_sends_query_params(fake_http) -> None:
+    requests = fake_http(_json_ok)
+
+    async with AsyncAPIClient(URL, prefix="") as client:
+        await client.get("items", params={"q": "x"})
+
+    assert compare("eq", requests[0].url.query, b"q=x")
+
+
+@pytest.mark.asyncio
+async def test_delete_valid_returns_empty_dict_on_204(fake_http) -> None:
+    fake_http(_status(204))
+
+    async with AsyncAPIClient(URL, prefix="") as client:
+        result = await client.delete("items/1")
+
+    assert compare("eq", result, {})
+
+
+@pytest.mark.asyncio
+async def test_postform_valid_posts_multipart_when_files_given(fake_http) -> None:
+    requests = fake_http(_status(201))
+
+    async with AsyncAPIClient(URL, prefix="") as client:
+        await client.post_form("files/", files={"ufile": io.BytesIO(b"x")})
+
+    assert compare("in", "multipart/form-data", requests[0].headers["content-type"])
+
+
+@pytest.mark.asyncio
+async def test_postform_valid_drops_none_fields(fake_http) -> None:
+    requests = fake_http(_status(201))
+
+    async with AsyncAPIClient(URL, prefix="") as client:
+        await client.post_form(
+            "files/",
+            data={"folder_uuid": None, "override": True},
+            files={"ufile": io.BytesIO(b"x")},
+        )
+
+    assert compare("not_in", 'name="folder_uuid"', requests[0].content.decode(errors="replace"))
+
+
+@pytest.mark.asyncio
+async def test_postform_valid_keeps_non_none_fields(fake_http) -> None:
+    requests = fake_http(_status(201))
+
+    async with AsyncAPIClient(URL, prefix="") as client:
+        await client.post_form(
+            "files/",
+            data={"folder_uuid": None, "override": True},
+            files={"ufile": io.BytesIO(b"x")},
+        )
+
+    assert compare("in", 'name="override"', requests[0].content.decode(errors="replace"))
+
+
+@pytest.mark.asyncio
+async def test_postform_valid_overrides_timeout_for_one_request(fake_http) -> None:
+    requests = fake_http(_status(201))
+
+    async with AsyncAPIClient(URL, prefix="") as client:
+        await client.post_form("files/", timeout=99)
+
+    assert compare("eq", requests[0].extensions["timeout"]["read"], 99)
+
+
+@pytest.mark.asyncio
+async def test_postform_valid_keeps_client_timeout_by_default(fake_http) -> None:
+    requests = fake_http(_status(201))
+
+    async with AsyncAPIClient(URL, prefix="") as client:
+        await client.post_form("files/")
+
+    assert compare("eq", requests[0].extensions["timeout"]["read"], 30)
+
+
+@pytest.mark.asyncio
+async def test_postform_valid_sends_urlencoded_body_and_returns_204(fake_http) -> None:
+    requests = fake_http(_status(204))
+
+    async with AsyncAPIClient(URL, prefix="") as client:
+        response = await client.post_form("oauth2/save", data={"state": "s", "url": "u"})
+
+    assert compare("eq", (response.status_code, requests[0].content), (204, b"state=s&url=u"))
+
+
+@pytest.mark.parametrize(
+    ("method_name", "args"),
+    [
+        pytest.param("get", ("items",), id="get"),
+        pytest.param("head", ("items",), id="head"),
+        pytest.param("post", ("items", {"a": 1}), id="post"),
+        pytest.param("put", ("items", {"a": 1}), id="put"),
+        pytest.param("patch", ("items", {"a": 1}), id="patch"),
+        pytest.param("delete", ("items",), id="delete"),
+        pytest.param("post_form", ("items",), id="post_form"),
+        pytest.param("download_file", ("unused.bin", "items"), id="download_file"),
+        pytest.param("download_to", (io.BytesIO(), "items"), id="download_to"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_asyncapiclient_invalid_raises_on_http_error(fake_http, method_name, args) -> None:
+    fake_http(_status(500))
+
+    async with AsyncAPIClient(URL, prefix="") as client:
+        with pytest.raises(httpx.HTTPStatusError):
+            await getattr(client, method_name)(*args)
+
+
+@pytest.mark.parametrize(
+    ("method_name", "args"),
     [
         ("get", ("items",)),
         ("head", ("items",)),
@@ -447,10 +273,195 @@ async def test_downloadanduntarfile_invalid_raises_on_http_error(tmp_path: Path)
     ],
 )
 @pytest.mark.asyncio
-async def test_asyncapiclient_invalid_raises_without_context(
-    method_name: str, args: tuple
-) -> None:
-    client = AsyncAPIClient("https://example.com", prefix="")
+async def test_asyncapiclient_invalid_raises_without_context(method_name, args) -> None:
+    client = AsyncAPIClient(URL, prefix="")
 
     with pytest.raises(RuntimeError):
         await getattr(client, method_name)(*args)
+
+
+@pytest.mark.asyncio
+async def test_getmultiple_valid_returns_parallel_results(fake_http) -> None:
+    fake_http(lambda request: httpx.Response(200, json={"name": request.url.path.strip("/")}))
+
+    async with AsyncAPIClient(URL, prefix="") as client:
+        results = await client.get_multiple(iter(["a", "b"]))
+
+    assert compare("eq", results, [{"name": "a"}, {"name": "b"}])
+
+
+@pytest.mark.asyncio
+async def test_postmultiple_valid_returns_parallel_results(fake_http) -> None:
+    fake_http(_json_ok)
+
+    async with AsyncAPIClient(URL, prefix="") as client:
+        results = await client.post_multiple(iter([("users", {"name": "alice"}), ("users", {"name": "bob"})]))
+
+    assert compare("eq", results, [OK, OK])
+
+
+@pytest.mark.asyncio
+async def test_postmultiplesemaphore_valid_runs_coroutines(fake_http) -> None:
+    fake_http(_json_ok)
+
+    async with AsyncAPIClient(URL, prefix="") as client:
+        results = await client.post_multiple_semaphore([_value(1), _value(2)], max_concurrent=1)
+
+    assert compare("eq", results, [1, 2])
+
+
+@pytest.mark.asyncio
+async def test_postmultiplesemaphore_valid_returns_exceptions_in_place(fake_http) -> None:
+    fake_http(_json_ok)
+
+    async with AsyncAPIClient(URL, prefix="") as client:
+        results = await client.post_multiple_semaphore([_value(1), _fail()])
+
+    assert compare("eq", [type(r) for r in results], [int, ValueError])
+
+
+@pytest.mark.asyncio
+async def test_postmultiplebatches_valid_processes_batches(fake_http) -> None:
+    fake_http(_json_ok)
+
+    async with AsyncAPIClient(URL, prefix="") as client:
+        results = await client.post_multiple_batches(
+            [_value(1), _value(2), _value(3)], max_concurrent=2, batch_size=2
+        )
+
+    assert compare("eq", results, [1, 2, 3])
+
+
+@pytest.mark.asyncio
+async def test_uploadfile_valid_posts_to_files_endpoint(fake_http, tmp_path: Path) -> None:
+    file_path = tmp_path / "sample.txt"
+    file_path.write_text("content", encoding="utf-8")
+    requests = fake_http(_status(201))
+
+    async with AsyncAPIClient(URL, prefix="") as client:
+        await client.upload_file(str(file_path), folder_uuid="folder-1", override=False)
+
+    assert compare("eq", (requests[0].method, requests[0].url.path), ("POST", "/files/"))
+
+
+@pytest.mark.asyncio
+async def test_uploadfile_valid_sends_folder_and_content(fake_http, tmp_path: Path) -> None:
+    file_path = tmp_path / "sample.txt"
+    file_path.write_text("content", encoding="utf-8")
+    requests = fake_http(_status(201))
+
+    async with AsyncAPIClient(URL, prefix="") as client:
+        await client.upload_file(str(file_path), folder_uuid="folder-1")
+
+    body = requests[0].content.decode(errors="replace")
+    assert compare("eq", ("folder-1" in body, "content" in body), (True, True))
+
+
+@pytest.mark.asyncio
+async def test_uploadfile_valid_returns_response(fake_http, tmp_path: Path) -> None:
+    file_path = tmp_path / "sample.txt"
+    file_path.write_text("content", encoding="utf-8")
+    fake_http(_status(201))
+
+    async with AsyncAPIClient(URL, prefix="") as client:
+        response = await client.upload_file(str(file_path), folder_uuid="folder-1")
+
+    assert compare("eq", response.status_code, 201)
+
+
+@pytest.mark.asyncio
+async def test_uploadfile_invalid_raises_on_http_error(fake_http, tmp_path: Path) -> None:
+    file_path = tmp_path / "sample.txt"
+    file_path.write_text("content", encoding="utf-8")
+    fake_http(_status(500))
+
+    async with AsyncAPIClient(URL, prefix="") as client:
+        with pytest.raises(httpx.HTTPStatusError):
+            await client.upload_file(str(file_path), folder_uuid="folder-1")
+
+
+@pytest.mark.asyncio
+async def test_downloadfile_valid_writes_streamed_content(fake_http, tmp_path: Path) -> None:
+    destination = tmp_path / "downloaded.bin"
+    fake_http(lambda _request: httpx.Response(200, content=b"file-content"))
+
+    async with AsyncAPIClient(URL, prefix="") as client:
+        await client.download_file(str(destination), "files/1")
+
+    assert compare("eq", destination.read_bytes(), b"file-content")
+
+
+@pytest.mark.asyncio
+async def test_downloadfile_valid_returns_response(fake_http, tmp_path: Path) -> None:
+    fake_http(lambda _request: httpx.Response(200, content=b"file-content"))
+
+    async with AsyncAPIClient(URL, prefix="") as client:
+        response = await client.download_file(str(tmp_path / "downloaded.bin"), "files/1")
+
+    assert compare("eq", response.status_code, 200)
+
+
+@pytest.mark.asyncio
+async def test_downloadto_valid_writes_streamed_content(fake_http) -> None:
+    stream = io.BytesIO()
+    fake_http(lambda _request: httpx.Response(200, content=b"file-content"))
+
+    async with AsyncAPIClient(URL, prefix="") as client:
+        await client.download_to(stream, "files/1")
+
+    assert compare("eq", stream.getvalue(), b"file-content")
+
+
+@pytest.mark.asyncio
+async def test_downloadto_valid_returns_response(fake_http) -> None:
+    fake_http(lambda _request: httpx.Response(200, content=b"file-content"))
+
+    async with AsyncAPIClient(URL, prefix="") as client:
+        response = await client.download_to(io.BytesIO(), "files/1")
+
+    assert compare("eq", response.status_code, 200)
+
+
+@pytest.mark.asyncio
+async def test_downloadanduntarfile_valid_extracts_downloaded_archive(mocker, fake_http, tmp_path: Path) -> None:
+    mock_extract = mocker.patch("utils.async_api_client.extract_tar_gz_archive", autospec=True)
+    fake_http(lambda _request: httpx.Response(200, content=b"archive"))
+    target_dir = tmp_path / "extracted"
+
+    async with AsyncAPIClient(URL, prefix="") as client:
+        await client.download_and_untar_file(target_dir, "archives/pkg.tar.gz")
+
+    mock_extract.assert_called_once_with(mocker.ANY, target_dir)
+
+
+@pytest.mark.asyncio
+async def test_downloadanduntarfile_valid_creates_target_dir(mocker, fake_http, tmp_path: Path) -> None:
+    mocker.patch("utils.async_api_client.extract_tar_gz_archive", autospec=True)
+    fake_http(lambda _request: httpx.Response(200, content=b"archive"))
+    target_dir = tmp_path / "nested" / "extracted"
+
+    async with AsyncAPIClient(URL, prefix="") as client:
+        await client.download_and_untar_file(str(target_dir), "archives/pkg.tar.gz")
+
+    assert compare("is", target_dir.is_dir(), True)
+
+
+@pytest.mark.asyncio
+async def test_downloadanduntarfile_valid_removes_temporary_archive(mocker, fake_http, tmp_path: Path) -> None:
+    mock_extract = mocker.patch("utils.async_api_client.extract_tar_gz_archive", autospec=True)
+    fake_http(lambda _request: httpx.Response(200, content=b"archive"))
+
+    async with AsyncAPIClient(URL, prefix="") as client:
+        await client.download_and_untar_file(tmp_path / "extracted", "archives/pkg.tar.gz")
+
+    assert compare("is", mock_extract.call_args.args[0].exists(), False)
+
+
+@pytest.mark.asyncio
+async def test_downloadanduntarfile_invalid_raises_on_http_error(mocker, fake_http, tmp_path: Path) -> None:
+    mocker.patch("utils.async_api_client.extract_tar_gz_archive", autospec=True)
+    fake_http(_status(404))
+
+    async with AsyncAPIClient(URL, prefix="") as client:
+        with pytest.raises(httpx.HTTPStatusError):
+            await client.download_and_untar_file(tmp_path / "extracted", "archives/missing.tar.gz")

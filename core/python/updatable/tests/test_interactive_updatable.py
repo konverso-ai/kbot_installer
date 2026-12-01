@@ -1,20 +1,26 @@
 """Tests for updatable.interactive_updatable module."""
 
-from unittest.mock import MagicMock
+from unittest.mock import NonCallableMagicMock
 
-import pytest
+from pytest_mock import MockerFixture
 from updatable.interactive_updatable import InteractiveUpdatable
 
 
-def test_call_repairs_broken_links_interactively_without_reinstalling(
-    monkeypatch: pytest.MonkeyPatch,
+def test_interactiveupdatable_valid_call_repairs_links_interactively(
+    mocker: MockerFixture, stub_workarea: NonCallableMagicMock
 ) -> None:
-    workarea = MagicMock()
-    repair_mock = MagicMock()
-    monkeypatch.setattr("updatable.interactive_updatable.repair_broken_links", repair_mock)
-    updatable = InteractiveUpdatable(workarea)
+    repair = mocker.patch("updatable.interactive_updatable.repair_broken_links", autospec=True)
 
-    updatable()
+    InteractiveUpdatable(stub_workarea)()
 
-    repair_mock.assert_called_once_with(workarea.work_root.rglob.return_value, interactive=True)
-    workarea.work_root.rglob.assert_called_once_with("*")
+    repair.assert_called_once_with(["link"], interactive=True)
+
+
+def test_interactiveupdatable_valid_call_scans_every_path(
+    mocker: MockerFixture, stub_workarea: NonCallableMagicMock
+) -> None:
+    mocker.patch("updatable.interactive_updatable.repair_broken_links", autospec=True)
+
+    InteractiveUpdatable(stub_workarea)()
+
+    stub_workarea.work_root.rglob.assert_called_once_with("*")
