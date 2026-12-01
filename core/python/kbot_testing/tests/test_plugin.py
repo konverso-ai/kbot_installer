@@ -8,7 +8,7 @@ import types
 import psycopg
 import pytest
 
-from kbot_testing.plugin import ForbiddenSideEffect, missing_parents
+from kbot_testing.plugin import ForbiddenSideEffect, _checks_rules, missing_parents
 from utils.utils_for_unit_tests import compare
 
 
@@ -337,3 +337,15 @@ def test_pytest_configure_valid_registers_integration_marker(pytestconfig) -> No
 
 def test_forbiddensideeffect_valid_message_points_to_integration() -> None:
     assert compare("in", "move the test under tests/integration/", str(ForbiddenSideEffect("x")))
+
+
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        pytest.param(types.SimpleNamespace(), True, id="no-xdist"),
+        pytest.param(types.SimpleNamespace(workerinput={"workerid": "gw0"}), True, id="first-worker"),
+        pytest.param(types.SimpleNamespace(workerinput={"workerid": "gw1"}), False, id="other-worker"),
+    ],
+)
+def test_checks_rules_valid_only_one_process_checks(config, expected) -> None:
+    assert compare("is", _checks_rules(config), expected)
