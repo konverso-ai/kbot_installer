@@ -2,386 +2,356 @@
 
 from __future__ import annotations
 
-import json
+from contextlib import suppress
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
 
-from downloadable.product_downloadable import ProductDownloadable
-from git.provider.base import ProviderBase
-from installer_support.installation_table import InstallationTable
+from downloadable.product_downloadable import (
+    LOCAL_BUILD,
+    LOCAL_GIT_WORKING_COPY,
+    LOCAL_SYMLINK,
+    ProductDownloadable,
+)
 from utils.product.build import Build
 from utils.product.product import Product
+from utils.utils_for_unit_tests import compare
+
+XML = "description.xml"
+JSON = "description.json"
 
 
-def _make_product(name: str, *, branch: str = "main", commit: str = "") -> Product:
-    return Product(name=name, build=Build(branch=branch, commit=commit))
+def _product(name: str = "acme", *, commit: str = "", parents: tuple[str, ...] = ()) -> Product:
+    return Product(name=name, build=Build(branch="main", commit=commit), parents=list(parents))
 
 
-def _write_description_xml(path: Path, product: Product) -> None:
-    path.mkdir(parents=True, exist_ok=True)
-    (path / "description.xml").write_text(
-        f'<product name="{product.name}"/>', encoding="utf-8"
+def _touch(directory: Path, names: tuple[str, ...]) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    [(directory / name).touch() for name in names]
+
+
+def _clone_writing_description(_name: str, target: Path, **_kwargs: object) -> None:
+    _touch(Path(target), (XML,))
+
+
+# --- download (single product) ---
+
+
+def test_download_valid_ensures_target_directory(make_downloadable, mock_ensure_directory, tmp_path: Path) -> None:
+    """The target directory is ensured before downloading."""
+    make_downloadable(_product()).download(tmp_path)
+
+    mock_ensure_directory.assert_called_once_with(path=tmp_path)
+
+
+def test_download_valid_starts_installation_row(make_downloadable, mock_table, tmp_path: Path) -> None:
+    """The table shows the product as in progress."""
+    make_downloadable(_product()).download(tmp_path)
+
+    mock_table.begin_installation.assert_called_once_with("acme")
+
+
+@pytest.mark.parametrize(
+    ("commit", "expected"),
+    [pytest.param("", None, id="unpinned"), pytest.param("abc123", "abc123", id="pinned")],
+)
+def test_download_valid_clones_missing_product(
+    make_downloadable, mock_provider, tmp_path: Path, commit: str, expected: str | None
+) -> None:
+    """A missing product is cloned on its branch, honouring a pinned commit."""
+    make_downloadable(_product(commit=commit)).download(tmp_path)
+
+    mock_provider.clone_and_checkout.assert_called_once_with(
+        "acme", tmp_path / "acme", branch="main", commit_id=expected
     )
 
 
-class TestProductDownloadableWithoutDependencies:
-    """Tests for downloading a single product with no dependency traversal."""
+def test_download_valid_reports_success_after_clone(make_downloadable, mock_table, tmp_path: Path) -> None:
+    """A fresh clone is reported as a success of the provider."""
+    make_downloadable(_product()).download(tmp_path)
 
-    def test_download_clones_missing_product(self, tmp_path: Path) -> None:
-        """A missing product should be cloned via the provider."""
-        product = _make_product("acme")
-        provider = MagicMock(spec=ProviderBase)
-        provider.get_name.return_value = "github"
-
-        def _clone(_repository_name: str, target_path: Path, **_kwargs: object) -> None:
-            _write_description_xml(Path(target_path), product)
-
-        provider.clone_and_checkout.side_effect = _clone
-
-        downloadable = ProductDownloadable(
-            product=product,
-            provider=provider,
-            table=InstallationTable(),
-            include_dependencies=False,
-        )
-        downloadable.download(tmp_path)
-
-        provider.clone_and_checkout.assert_called_once_with(
-            "acme",
-            tmp_path / "acme",
-            branch="main",
-            commit_id=None,
-        )
-        assert (tmp_path / "acme" / "description.xml").exists()
-
-    def test_download_skips_when_already_present_and_unpinned(
-        self, tmp_path: Path
-    ) -> None:
-        """An existing unpinned product should not be re-downloaded."""
-        product = _make_product("acme")
-        product_dir = tmp_path / "acme"
-        _write_description_xml(product_dir, product)
-        (product_dir / "description.json").write_text(
-            json.dumps(product.to_json()), encoding="utf-8"
-        )
-
-        provider = MagicMock(spec=ProviderBase)
-        provider.get_name.return_value = "github"
-
-        ProductDownloadable(
-            product=product,
-            provider=provider,
-            table=InstallationTable(),
-            include_dependencies=False,
-        ).download(tmp_path)
-
-        provider.clone_and_checkout.assert_not_called()
-
-    def test_download_raises_without_build_metadata(self, tmp_path: Path) -> None:
-        """A product without build metadata cannot be cloned."""
-        product = Product(name="acme")
-        provider = MagicMock(spec=ProviderBase)
-        provider.get_name.return_value = "github"
-
-        with pytest.raises(ValueError, match="build information"):
-            ProductDownloadable(
-                product=product,
-                provider=provider,
-                table=InstallationTable(),
-                include_dependencies=False,
-            ).download(tmp_path)
+    mock_table.complete_installation.assert_called_once_with(
+        product_name="acme", provider_name="github", status="success"
+    )
 
 
-class TestProductDownloadableCommitPinning:
-    """Tests for pinned-commit cache behavior and propagation."""
+@pytest.mark.parametrize(
+    "files",
+    [
+        pytest.param((XML,), id="unpinned-without-json"),
+        pytest.param((XML, JSON), id="pinned-matching-json"),
+    ],
+)
+def test_download_valid_skips_up_to_date_product(
+    make_downloadable, mock_provider, mock_from_json_file, tmp_path: Path, files: tuple[str, ...]
+) -> None:
+    """A product already at the pinned commit is not downloaded again."""
+    mock_from_json_file.return_value = _product(commit="abc123")
+    _touch(tmp_path / "acme", files)
 
-    def test_download_passes_pinned_commit_to_provider(self, tmp_path: Path) -> None:
-        """A pinned product should forward its commit to the provider."""
-        product = _make_product("acme", commit="abc123")
-        provider = MagicMock(spec=ProviderBase)
-        provider.get_name.return_value = "storage"
+    make_downloadable(_product(commit="abc123" if JSON in files else "")).download(tmp_path)
 
-        def _clone(_repository_name: str, target_path: Path, **_kwargs: object) -> None:
-            _write_description_xml(Path(target_path), product)
-
-        provider.clone_and_checkout.side_effect = _clone
-
-        ProductDownloadable(
-            product=product,
-            provider=provider,
-            table=InstallationTable(),
-            include_dependencies=False,
-        ).download(tmp_path)
-
-        provider.clone_and_checkout.assert_called_once_with(
-            "acme",
-            tmp_path / "acme",
-            branch="main",
-            commit_id="abc123",
-        )
-
-    def test_download_skips_when_pinned_commit_matches(self, tmp_path: Path) -> None:
-        """A pinned product already at the recorded commit should be skipped."""
-        product = _make_product("acme", commit="abc123")
-        product_dir = tmp_path / "acme"
-        _write_description_xml(product_dir, product)
-        (product_dir / "description.json").write_text(
-            json.dumps(product.to_json()), encoding="utf-8"
-        )
-
-        provider = MagicMock(spec=ProviderBase)
-        provider.get_name.return_value = "storage"
-
-        ProductDownloadable(
-            product=product,
-            provider=provider,
-            table=InstallationTable(),
-            include_dependencies=False,
-        ).download(tmp_path)
-
-        provider.clone_and_checkout.assert_not_called()
-
-    def test_download_redownloads_when_pinned_commit_differs(
-        self, tmp_path: Path
-    ) -> None:
-        """A pinned product whose recorded commit differs should be re-downloaded."""
-        old_product = _make_product("acme", commit="old-commit")
-        new_product = _make_product("acme", commit="new-commit")
-        product_dir = tmp_path / "acme"
-        _write_description_xml(product_dir, old_product)
-        (product_dir / "description.json").write_text(
-            json.dumps(old_product.to_json()), encoding="utf-8"
-        )
-
-        provider = MagicMock(spec=ProviderBase)
-        provider.get_name.return_value = "storage"
-
-        def _clone(_repository_name: str, target_path: Path, **_kwargs: object) -> None:
-            _write_description_xml(Path(target_path), new_product)
-
-        provider.clone_and_checkout.side_effect = _clone
-
-        ProductDownloadable(
-            product=new_product,
-            provider=provider,
-            table=InstallationTable(),
-            include_dependencies=False,
-        ).download(tmp_path)
-
-        provider.clone_and_checkout.assert_called_once_with(
-            "acme",
-            product_dir,
-            branch="main",
-            commit_id="new-commit",
-        )
+    mock_provider.clone_and_checkout.assert_not_called()
 
 
-class TestProductDownloadableCleanRedownload:
-    """Tests for replacing outdated downloads and keeping user-managed copies."""
+def test_download_valid_reports_cached_product_as_skipped(make_downloadable, mock_table, tmp_path: Path) -> None:
+    """An up to date product is reported as skipped by the cached provider."""
+    _touch(tmp_path / "acme", (XML, JSON))
 
-    @staticmethod
-    def _write_download(product_dir: Path, product: Product) -> None:
-        """Simulate a storage download: description.xml + description.json."""
-        _write_description_xml(product_dir, product)
-        (product_dir / "description.json").write_text(
-            json.dumps(product.to_json()), encoding="utf-8"
-        )
+    make_downloadable(_product()).download(tmp_path)
 
-    @staticmethod
-    def _provider_writing(product: Product) -> MagicMock:
-        provider = MagicMock(spec=ProviderBase)
-        provider.get_name.return_value = "storage"
-
-        def _clone(_repository_name: str, target_path: Path, **_kwargs: object) -> None:
-            _write_description_xml(Path(target_path), product)
-
-        provider.clone_and_checkout.side_effect = _clone
-        return provider
-
-    def test_download_removes_outdated_download_before_downloading_again(
-        self, tmp_path: Path
-    ) -> None:
-        """Files of the previous version must not survive a re-download."""
-        old_product = _make_product("acme", commit="old-commit")
-        new_product = _make_product("acme", commit="new-commit")
-        product_dir = tmp_path / "acme"
-        self._write_download(product_dir, old_product)
-        (product_dir / "removed_in_new_version.py").write_text("", encoding="utf-8")
-        provider = self._provider_writing(new_product)
-
-        ProductDownloadable(
-            product=new_product,
-            provider=provider,
-            table=InstallationTable(),
-            include_dependencies=False,
-        ).download(tmp_path)
-
-        provider.clone_and_checkout.assert_called_once()
-        assert not (product_dir / "removed_in_new_version.py").exists()
-        assert (product_dir / "description.xml").exists()
-
-    def test_download_removes_incomplete_folder_before_downloading(
-        self, tmp_path: Path
-    ) -> None:
-        """A leftover folder without description.xml (e.g. interrupted download) is cleaned up."""
-        product = _make_product("acme", commit="abc123")
-        product_dir = tmp_path / "acme"
-        product_dir.mkdir()
-        (product_dir / "partial.tmp").write_text("", encoding="utf-8")
-        provider = self._provider_writing(product)
-
-        ProductDownloadable(
-            product=product,
-            provider=provider,
-            table=InstallationTable(),
-            include_dependencies=False,
-        ).download(tmp_path)
-
-        provider.clone_and_checkout.assert_called_once()
-        assert not (product_dir / "partial.tmp").exists()
-
-    def test_download_keeps_local_build_even_when_commit_differs(
-        self, tmp_path: Path
-    ) -> None:
-        """A manual 'make' build (description.xml without description.json) is never replaced."""
-        product = _make_product("kbot", commit="new-commit")
-        product_dir = tmp_path / "kbot"
-        _write_description_xml(product_dir, product)
-        (product_dir / "my_build.py").write_text("", encoding="utf-8")
-        provider = self._provider_writing(product)
-        table = InstallationTable()
-
-        ProductDownloadable(
-            product=product,
-            provider=provider,
-            table=table,
-            include_dependencies=False,
-        ).download(tmp_path)
-
-        provider.clone_and_checkout.assert_not_called()
-        assert (product_dir / "my_build.py").exists()
-        result = table.results[-1]
-        assert result.status == "kept"
-        assert result.details == "Kept local build (expected commit new-commit)"
-
-    def test_download_keeps_git_working_copy_even_when_commit_differs(
-        self, tmp_path: Path
-    ) -> None:
-        """A git working copy (possibly with uncommitted changes) is never replaced."""
-        old_product = _make_product("ev-customer", commit="old-commit")
-        new_product = _make_product("ev-customer", commit="new-commit")
-        product_dir = tmp_path / "ev-customer"
-        self._write_download(product_dir, old_product)
-        (product_dir / ".git").mkdir()
-        provider = self._provider_writing(new_product)
-        table = InstallationTable()
-
-        ProductDownloadable(
-            product=new_product,
-            provider=provider,
-            table=table,
-            include_dependencies=False,
-        ).download(tmp_path)
-
-        provider.clone_and_checkout.assert_not_called()
-        assert (product_dir / ".git").is_dir()
-        assert table.results[-1].status == "kept"
-        assert table.results[-1].details.startswith("Kept local git working copy")
-
-    def test_download_keeps_symlinked_product(self, tmp_path: Path) -> None:
-        """A product symlinked to another folder (e.g. under ~/dev/git) is never replaced."""
-        product = _make_product("kbot", commit="new-commit")
-        target = tmp_path / "git" / "kbot"
-        self._write_download(target, _make_product("kbot", commit="old-commit"))
-        installer_dir = tmp_path / "installer"
-        installer_dir.mkdir()
-        (installer_dir / "kbot").symlink_to(target)
-        provider = self._provider_writing(product)
-        table = InstallationTable()
-
-        ProductDownloadable(
-            product=product,
-            provider=provider,
-            table=table,
-            include_dependencies=False,
-        ).download(installer_dir)
-
-        provider.clone_and_checkout.assert_not_called()
-        assert (target / "description.json").exists()
-        assert table.results[-1].status == "kept"
-
-    def test_download_keeps_up_to_date_local_build_without_warning_details(
-        self, tmp_path: Path
-    ) -> None:
-        """An unpinned product with a local build is kept, without an expected-commit note."""
-        product = _make_product("kbot")
-        product_dir = tmp_path / "kbot"
-        _write_description_xml(product_dir, product)
-        provider = self._provider_writing(product)
-        table = InstallationTable()
-
-        ProductDownloadable(
-            product=product,
-            provider=provider,
-            table=table,
-            include_dependencies=False,
-        ).download(tmp_path)
-
-        provider.clone_and_checkout.assert_not_called()
-        assert table.results[-1].details == "Kept local build"
+    mock_table.complete_installation.assert_called_once_with(
+        product_name="acme", provider_name="github (cached)", status="skipped"
+    )
 
 
-class TestProductDownloadableWithDependencies:
-    """Tests for BFS dependency traversal."""
+def test_download_valid_redownloads_when_pinned_commit_differs(
+    make_downloadable, mock_provider, mock_from_json_file, tmp_path: Path
+) -> None:
+    """An outdated download is cloned again at the new commit."""
+    mock_from_json_file.return_value = _product(commit="old-commit")
+    _touch(tmp_path / "acme", (XML, JSON))
 
-    def test_download_traverses_parent_dependencies(self, tmp_path: Path) -> None:
-        """Parent products declared in description.xml should also be downloaded."""
-        child = _make_product("child")
-        parent = _make_product("parent")
+    make_downloadable(_product(commit="new-commit")).download(tmp_path)
 
-        provider = MagicMock(spec=ProviderBase)
-        provider.get_name.return_value = "github"
+    mock_provider.clone_and_checkout.assert_called_once_with(
+        "acme", tmp_path / "acme", branch="main", commit_id="new-commit"
+    )
 
-        def _clone(
-            repository_name: str, target_path: Path, **_kwargs: object
-        ) -> None:
-            product = child if repository_name == "child" else parent
-            target = Path(target_path)
-            target.mkdir(parents=True, exist_ok=True)
-            xml = f'<product name="{product.name}">'
-            if product.name == "child":
-                xml += '<parents><parent name="parent"/></parents>'
-            xml += "</product>"
-            (target / "description.xml").write_text(xml, encoding="utf-8")
 
-        provider.clone_and_checkout.side_effect = _clone
+@pytest.mark.parametrize(
+    "files",
+    [
+        pytest.param((XML, JSON, "removed_in_new_version.py"), id="outdated-download"),
+        pytest.param(("partial.tmp",), id="interrupted-download"),
+    ],
+)
+def test_download_valid_cleans_stale_folder_before_cloning(
+    make_downloadable, mock_from_json_file, tmp_path: Path, files: tuple[str, ...]
+) -> None:
+    """Files of a previous or partial download do not survive a new download."""
+    mock_from_json_file.return_value = _product(commit="old-commit")
+    _touch(tmp_path / "acme", files)
 
-        ProductDownloadable(
-            product=child,
-            provider=provider,
-            table=InstallationTable(),
-            include_dependencies=True,
-        ).download(tmp_path)
+    make_downloadable(_product(commit="new-commit")).download(tmp_path)
 
-        assert (tmp_path / "child" / "description.xml").exists()
-        assert (tmp_path / "parent" / "description.xml").exists()
-        assert provider.clone_and_checkout.call_count == 2
+    assert compare("not", (tmp_path / "acme" / files[-1]).exists())
 
-    def test_download_raises_when_dependency_description_missing(
-        self, tmp_path: Path
-    ) -> None:
-        """A dependency clone that doesn't produce description.xml should raise."""
-        product = _make_product("acme")
-        provider = MagicMock(spec=ProviderBase)
-        provider.get_name.return_value = "github"
-        provider.clone_and_checkout.side_effect = lambda *_args, **_kwargs: None
 
-        with pytest.raises(ValueError, match="description.xml not found"):
-            ProductDownloadable(
-                product=product,
-                provider=provider,
-                table=InstallationTable(),
-                include_dependencies=True,
-            ).download(tmp_path)
+@pytest.mark.parametrize(
+    "files",
+    [
+        pytest.param((XML,), id="local-build"),
+        pytest.param((XML, JSON, ".git"), id="git-working-copy"),
+    ],
+)
+def test_download_valid_never_replaces_local_copy(
+    make_downloadable, mock_provider, mock_from_json_file, tmp_path: Path, files: tuple[str, ...]
+) -> None:
+    """User-managed copies are never cloned over, even when outdated."""
+    mock_from_json_file.return_value = _product("kbot", commit="old-commit")
+    _touch(tmp_path / "kbot", files)
+
+    make_downloadable(_product("kbot", commit="new-commit")).download(tmp_path)
+
+    mock_provider.clone_and_checkout.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("files", "commit", "details"),
+    [
+        pytest.param((XML,), "new-commit", "Kept local build (expected commit new-commit)", id="outdated-build"),
+        pytest.param((XML,), "", "Kept local build", id="unpinned-build"),
+        pytest.param(
+            (".git",), "new-commit", "Kept local git working copy (expected commit new-commit)", id="git-copy"
+        ),
+    ],
+)
+def test_download_valid_reports_local_copy_as_kept(
+    make_downloadable, mock_table, tmp_path: Path, files: tuple[str, ...], commit: str, details: str
+) -> None:
+    """A user-managed copy is reported as kept, with the expected commit when outdated."""
+    _touch(tmp_path / "kbot", files)
+
+    make_downloadable(_product("kbot", commit=commit)).download(tmp_path)
+
+    mock_table.complete_installation.assert_called_once_with(
+        product_name="kbot", provider_name="local", status="kept", details=details
+    )
+
+
+def test_download_invalid_product_without_build_raises(make_downloadable, tmp_path: Path) -> None:
+    """A product without build metadata cannot be cloned."""
+    with pytest.raises(ValueError, match="build information"):
+        make_downloadable(Product(name="acme")).download(tmp_path)
+
+
+def test_download_valid_without_build_reports_error(make_downloadable, mock_table, tmp_path: Path) -> None:
+    """A product without build metadata is reported as an error."""
+    with suppress(ValueError):
+        make_downloadable(Product(name="acme")).download(tmp_path)
+
+    mock_table.complete_installation.assert_called_once_with(
+        product_name="acme",
+        provider_name="github",
+        status="error",
+        error_message="Product build information is not available",
+    )
+
+
+# --- local_copy_kind ---
+
+
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        pytest.param((".git",), LOCAL_GIT_WORKING_COPY, id="git"),
+        pytest.param((XML,), LOCAL_BUILD, id="build-without-json"),
+        pytest.param((XML, JSON), None, id="storage-download"),
+        pytest.param((), None, id="empty-directory"),
+    ],
+)
+def test_localcopykind_valid_classifies_directory(tmp_path: Path, files: tuple[str, ...], expected: str | None) -> None:
+    """A directory is classified by the markers it holds."""
+    _touch(tmp_path, files)
+
+    assert compare("eq", ProductDownloadable.local_copy_kind(tmp_path), expected)
+
+
+def test_localcopykind_valid_symlink(tmp_path: Path) -> None:
+    """A symbolic link is a user-managed copy."""
+    (tmp_path / "target").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "target")
+
+    assert compare("eq", ProductDownloadable.local_copy_kind(tmp_path / "link"), LOCAL_SYMLINK)
+
+
+@pytest.mark.parametrize("name", [pytest.param("absent", id="absent"), pytest.param("file", id="regular-file")])
+def test_localcopykind_valid_non_directory_is_not_local_copy(tmp_path: Path, name: str) -> None:
+    """A missing path or a plain file is not a user-managed copy."""
+    (tmp_path / "file").touch()
+
+    assert compare("is", ProductDownloadable.local_copy_kind(tmp_path / name), None)
+
+
+# --- _is_up_to_date ---
+
+
+@pytest.mark.parametrize(
+    ("files", "pinned", "existing", "expected"),
+    [
+        pytest.param((), "", _product(), False, id="no-description"),
+        pytest.param((XML,), "", _product(), True, id="unpinned"),
+        pytest.param((XML,), "abc", _product(), False, id="pinned-without-json"),
+        pytest.param((XML, JSON), "abc", _product(commit="abc"), True, id="pinned-matching"),
+        pytest.param((XML, JSON), "abc", _product(commit="old"), False, id="pinned-differing"),
+        pytest.param((XML, JSON), "abc", Product(name="acme"), False, id="pinned-json-without-build"),
+    ],
+)
+def test_isuptodate_valid_compares_recorded_commit(
+    mock_from_json_file, tmp_path: Path, files: tuple[str, ...], pinned: str, existing: Product, expected: bool
+) -> None:
+    """A download is current when it exists and, if pinned, records the pinned commit."""
+    mock_from_json_file.return_value = existing
+    _touch(tmp_path, files)
+
+    assert compare("eq", ProductDownloadable._is_up_to_date(tmp_path, pinned), expected)
+
+
+# --- download with dependencies ---
+
+
+@pytest.mark.parametrize(
+    ("graph", "expected"),
+    [
+        pytest.param({"child": ("parent",), "parent": ()}, ["child", "parent"], id="chain"),
+        pytest.param({"child": ("parent",), "parent": ("child",)}, ["child", "parent"], id="cycle"),
+        pytest.param({"child": ("a", "b"), "a": ("b",), "b": ()}, ["child", "a", "b"], id="shared-parent-cloned-once"),
+    ],
+)
+def test_download_valid_clones_dependencies_once_in_breadth_first_order(
+    make_downloadable,
+    mock_provider,
+    mock_from_xml_file,
+    tmp_path: Path,
+    graph: dict[str, tuple[str, ...]],
+    expected: list[str],
+) -> None:
+    """Parents are cloned breadth first, each exactly once."""
+    mock_provider.clone_and_checkout.side_effect = _clone_writing_description
+    mock_from_xml_file.side_effect = lambda path: _product(
+        Path(path).parent.name, parents=graph[Path(path).parent.name]
+    )
+
+    make_downloadable(_product("child"), include_dependencies=True).download(tmp_path)
+
+    assert compare("eq", [c.args[0] for c in mock_provider.clone_and_checkout.call_args_list], expected)
+
+
+def test_download_valid_clones_parent_on_main_branch(
+    make_downloadable, mock_provider, mock_from_xml_file, tmp_path: Path
+) -> None:
+    """Parents are cloned on the branch of the main product."""
+    mock_provider.clone_and_checkout.side_effect = _clone_writing_description
+    mock_from_xml_file.side_effect = lambda path: _product(
+        Path(path).parent.name, parents=("parent",) if Path(path).parent.name == "child" else ()
+    )
+
+    make_downloadable(_product("child"), include_dependencies=True).download(tmp_path)
+
+    mock_provider.clone_and_checkout.assert_any_call("parent", tmp_path / "parent", branch="main", commit_id=None)
+
+
+def test_download_invalid_dependency_without_description_raises(make_downloadable, tmp_path: Path) -> None:
+    """A clone that produces no description.xml raises."""
+    with pytest.raises(ValueError, match=r"description\.xml not found"):
+        make_downloadable(_product(), include_dependencies=True).download(tmp_path)
+
+
+# --- _get_product ---
+
+
+def test_getproduct_valid_xml_only_returns_xml_product(make_downloadable, mock_from_xml_file, tmp_path: Path) -> None:
+    """Without description.json, the XML product is returned as is."""
+    _touch(tmp_path / "acme", (XML,))
+
+    assert compare("is", make_downloadable(_product())._get_product(tmp_path, "acme"), mock_from_xml_file.return_value)
+
+
+def test_getproduct_valid_merges_xml_and_json(
+    make_downloadable, mock_from_xml_file, mock_from_json_file, mock_merge, tmp_path: Path
+) -> None:
+    """With both descriptions, the merged product is returned."""
+    _touch(tmp_path / "acme", (XML, JSON))
+
+    assert compare("is", make_downloadable(_product())._get_product(tmp_path, "acme"), mock_merge.return_value)
+
+
+def test_getproduct_valid_merge_receives_both_products(
+    make_downloadable, mock_from_xml_file, mock_from_json_file, mock_merge, tmp_path: Path
+) -> None:
+    """The XML product is merged with the JSON one."""
+    _touch(tmp_path / "acme", (XML, JSON))
+
+    make_downloadable(_product())._get_product(tmp_path, "acme")
+
+    mock_merge.assert_called_once_with(mock_from_xml_file.return_value, mock_from_json_file.return_value)
+
+
+def test_getproduct_invalid_missing_xml_raises(make_downloadable, tmp_path: Path) -> None:
+    """A product folder without description.xml raises ValueError."""
+    with pytest.raises(ValueError, match=r"description\.xml not found"):
+        make_downloadable(_product())._get_product(tmp_path, "acme")
+
+
+def test_getproduct_valid_missing_xml_reports_error(make_downloadable, mock_table, tmp_path: Path) -> None:
+    """A missing description.xml is reported as an error in the table."""
+    with suppress(ValueError):
+        make_downloadable(_product())._get_product(tmp_path, "acme")
+
+    mock_table.complete_installation.assert_called_once_with(
+        product_name="acme",
+        provider_name="github",
+        status="error",
+        error_message=f"description.xml not found in {tmp_path / 'acme'}",
+    )

@@ -1,100 +1,43 @@
-"""Tests for AdminPrompter class."""
+"""Tests for interactivity.admin_prompter."""
 
-from unittest.mock import Mock, patch
+import pytest
 
 from interactivity.admin_prompter import AdminPrompter
+from utils.utils_for_unit_tests import compare
 
 
-class TestAdminPrompter:
-    """Test cases for AdminPrompter."""
+def test_promptadminpassword_valid_returns_password(make_prompter) -> None:
+    prompter = make_prompter(AdminPrompter, "ask_password")
+    prompter.ask_password.return_value = "pw"
+    assert compare("eq", prompter.prompt_admin_password(), "pw")
 
-    @patch("sys.stdin.isatty", return_value=True)
-    @patch("getpass.getpass", side_effect=["admin123", "admin123"])
-    def test_prompt_admin_password_with_confirmation(
-        self, mock_getpass: Mock, mock_isatty: Mock
-    ) -> None:
-        """Test prompt_admin_password with confirmation."""
-        prompter = AdminPrompter()
-        result = prompter.prompt_admin_password()
-        assert result == "admin123"
-        assert mock_getpass.call_count == 2
 
-    @patch("sys.stdin.isatty", return_value=True)
-    @patch("getpass.getpass", side_effect=["admin123", "admin123"])
-    def test_prompt_admin_password_with_validator_pass(
-        self, mock_getpass: Mock, mock_isatty: Mock
-    ) -> None:
-        """Test prompt_admin_password with validator that passes."""
-        prompter = AdminPrompter()
+def test_promptadminpassword_valid_returns_encrypted_password(mocker, make_prompter) -> None:
+    prompter = make_prompter(AdminPrompter, "ask_password")
+    prompter.ask_password.return_value = "pw"
+    encrypt = mocker.create_autospec(lambda password: "", return_value="enc")
+    assert compare("eq", prompter.prompt_admin_password(encrypt_fn=encrypt), "enc")
 
-        def validator(pwd: str) -> bool:
-            return len(pwd) >= 8
 
-        result = prompter.prompt_admin_password(password_validator=validator)
-        assert result == "admin123"
+def test_promptadminpassword_valid_encrypts_the_password(mocker, make_prompter) -> None:
+    prompter = make_prompter(AdminPrompter, "ask_password")
+    prompter.ask_password.return_value = "pw"
+    encrypt = mocker.create_autospec(lambda password: "", return_value="enc")
+    prompter.prompt_admin_password(encrypt_fn=encrypt)
+    encrypt.assert_called_once_with("pw")
 
-    @patch("sys.stdin.isatty", return_value=True)
-    @patch("getpass.getpass", side_effect=["weak", "admin123", "admin123"])
-    @patch("builtins.print")
-    def test_prompt_admin_password_with_validator_fail_then_pass(
-        self, mock_print: Mock, mock_getpass: Mock, mock_isatty: Mock
-    ) -> None:
-        """Test prompt_admin_password with validator that fails then passes."""
-        prompter = AdminPrompter()
 
-        def validator(pwd: str) -> bool:
-            return len(pwd) >= 8
+def test_promptadminpassword_valid_asks_with_default_and_validator(mocker, make_prompter) -> None:
+    prompter = make_prompter(AdminPrompter, "ask_password")
+    validator = mocker.create_autospec(lambda password: True)
+    prompter.prompt_admin_password(default_password="dflt", password_validator=validator)
+    prompter.ask_password.assert_called_once_with(
+        "Enter a password for the default 'admin' user: ", default="dflt", confirm=True, validator=validator
+    )
 
-        result = prompter.prompt_admin_password(password_validator=validator)
-        assert result == "admin123"
 
-    def test_prompt_admin_password_with_default(self) -> None:
-        """Test prompt_admin_password with default password."""
-        prompter = AdminPrompter()
-        result = prompter.prompt_admin_password(default_password="default123")
-        assert result == "default123"
-
-    def test_prompt_admin_password_with_encrypt_fn(self) -> None:
-        """Test prompt_admin_password with encryption function."""
-        prompter = AdminPrompter()
-
-        def encrypt_fn(password: str) -> str:
-            return f"encrypted_{password}"
-
-        result = prompter.prompt_admin_password(
-            default_password="admin123", encrypt_fn=encrypt_fn
-        )
-        assert result == "encrypted_admin123"
-
-    @patch("sys.stdin.isatty", return_value=True)
-    @patch("getpass.getpass", side_effect=["admin123", "admin123"])
-    def test_prompt_admin_password_with_encrypt_fn_no_default(
-        self, mock_getpass: Mock, mock_isatty: Mock
-    ) -> None:
-        """Test prompt_admin_password with encryption function and no default."""
-        prompter = AdminPrompter()
-
-        def encrypt_fn(password: str) -> str:
-            return f"encrypted_{password}"
-
-        result = prompter.prompt_admin_password(encrypt_fn=encrypt_fn)
-        assert result == "encrypted_admin123"
-
-    @patch("sys.stdin.isatty", return_value=True)
-    @patch("getpass.getpass", side_effect=["admin123", "admin123"])
-    def test_prompt_admin_password_with_validator_and_encrypt_fn(
-        self, mock_getpass: Mock, mock_isatty: Mock
-    ) -> None:
-        """Test prompt_admin_password with both validator and encrypt_fn."""
-        prompter = AdminPrompter()
-
-        def validator(pwd: str) -> bool:
-            return len(pwd) >= 8
-
-        def encrypt_fn(password: str) -> str:
-            return f"encrypted_{password}"
-
-        result = prompter.prompt_admin_password(
-            password_validator=validator, encrypt_fn=encrypt_fn
-        )
-        assert result == "encrypted_admin123"
+def test_promptadminpassword_invalid_propagates_ask_failure(make_prompter) -> None:
+    prompter = make_prompter(AdminPrompter, "ask_password")
+    prompter.ask_password.side_effect = EOFError
+    with pytest.raises(EOFError):
+        prompter.prompt_admin_password()
