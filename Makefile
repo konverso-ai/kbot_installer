@@ -1,7 +1,7 @@
 # Makefile for kbot-installer project
 # Uses uv for Python package management and execution
 
-.PHONY: help install install-dev lint lint-fix format check test test-integration tox clean
+.PHONY: help install install-dev lint lint-fix format check test coverage test-integration tox clean
 
 # Default target - Show help with all available targets and their descriptions
 help:
@@ -14,7 +14,8 @@ help:
 	@echo "  install-dev  - Install all dependencies including development tools"
 	@echo "  lint         - Run code linter to check for issues (no fixes)"
 	@echo "  lint-fix     - Run code linter and automatically fix issues"
-	@echo "  test         - Run unit tests (parallel, random order, strict checks, 90% coverage per module)"
+	@echo "  test         - Run unit tests (parallel, random order, strict checks)"
+	@echo "  coverage     - Run unit tests with coverage, then 90% coverage per module (Coverage workflow)"
 	@echo "  test-integration - Run integration tests (tests/integration/), serially"
 	@echo "  tox          - Run the full tox matrix (py314: deps/lint/typecheck/test)"
 	@echo ""
@@ -53,12 +54,16 @@ check: format lint
 # module (tests + .venv) to be recompiled at each collection.
 export PYTHONPYCACHEPREFIX := /tmp/.pycache
 
-# Unit tests: parallel, random order, strict checks, coverage credited per module (kbot_testing).
+# Unit tests: parallel on every logical CPU, random order, strict checks (kbot_testing).
 UV_RUN ?= uv run --locked
 PYTEST_ARGS ?=
 
 test:
-	$(UV_RUN) pytest -n auto --cov --cov-context=test --cov-report=term-missing:skip-covered $(PYTEST_ARGS) || [ $$? -eq 5 ]
+	$(UV_RUN) pytest -n logical $(PYTEST_ARGS) || [ $$? -eq 5 ]
+
+# Same tests with coverage credited per module, then the 90% per-module gate (kbot_testing).
+coverage:
+	$(UV_RUN) pytest -n logical --cov --cov-context=test --cov-report=term-missing:skip-covered $(PYTEST_ARGS) || [ $$? -eq 5 ]
 	$(UV_RUN) python -m kbot_testing.coverage_gate
 
 # Integration tests (testcontainers need Docker), serial.

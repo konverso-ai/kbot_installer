@@ -218,13 +218,18 @@ def _module_violations(module: pytest.Module, collected: list[pytest.Item | pyte
     return errors
 
 
+def _checks_rules(config: pytest.Config) -> bool:
+    # Every pytest-xdist worker collects the same modules: the first one checks them for all.
+    return str(getattr(config, "workerinput", {}).get("workerid", "gw0")) == "gw0"
+
+
 @pytest.hookimpl(wrapper=True)
 def pytest_make_collect_report(
     collector: pytest.Collector,
 ) -> Generator[None, pytest.CollectReport, pytest.CollectReport]:
     """Turn strict rule violations of a test module into a collection error of that module.
 
-    Collection errors are reported by every worker under pytest-xdist and stop the session, and deselected
+    Under pytest-xdist only the first worker checks (the collection error stops the session), and deselected
     tests are checked too.
 
     Args:
@@ -238,7 +243,7 @@ def pytest_make_collect_report(
 
     """
     report = yield
-    if isinstance(collector, pytest.Module) and report.passed:
+    if isinstance(collector, pytest.Module) and report.passed and _checks_rules(collector.config):
         errors = _module_violations(collector, list(report.result))
         if errors:
             report.outcome = "failed"
