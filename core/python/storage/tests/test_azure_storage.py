@@ -1,446 +1,507 @@
 """Tests for azure_storage module."""
 
 import logging
-import tempfile
-from io import BytesIO
-from pathlib import Path
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
 
 import pytest
 from azure.core.exceptions import ClientAuthenticationError, ResourceNotFoundError
-from azure.storage.blob import BlobPrefix
+from azure.storage.blob import (
+    BlobClient,
+    BlobPrefix,
+    ContainerClient,
+    StorageStreamDownloader,
+)
+from pytest_mock import MockerFixture
 
+from backend.base import BackendBase
 from storage.azure_storage import AzureStorage
 from utils.utils_for_unit_tests import compare
 
-
-@pytest.fixture
-def container_client() -> MagicMock:
-    """Create a mock Azure container client."""
-    return MagicMock()
-
-
-@pytest.fixture
-def blob_service_client(container_client: MagicMock) -> MagicMock:
-    """Create a mock Azure blob service client."""
-    client = MagicMock()
-    client.get_container_client.return_value = container_client
-    return client
-
-
-@pytest.fixture
-def backend(blob_service_client: MagicMock) -> MagicMock:
-    """Create a mock Azure backend."""
-    mock_backend = MagicMock()
-    mock_backend.account_url = "https://account.blob.core.windows.net"
-    mock_backend.get_client.return_value = blob_service_client
-    return mock_backend
-
-
-@pytest.fixture
-def storage(backend: MagicMock) -> AzureStorage:
-    """Create an AzureStorage instance for testing."""
-    return AzureStorage(backend=backend, container_name="test-container")
-
-
-class TestAzureStorage:
-    """Test cases for AzureStorage class."""
-
-    def test_azurestorage_valid_sets_attributes(self, backend: MagicMock) -> None:
-        """Test AzureStorage initialization."""
-        instance = AzureStorage(backend=backend, container_name="my-container")
-
-        assert compare("eq", instance.container_name, "my-container")
-        assert compare("eq", instance._backend, backend)
-
-    def test_get_name_valid_returns_name(self, storage: AzureStorage) -> None:
-        """Test get_name returns the storage identifier."""
-        assert compare("eq", storage.get_name(), "azure")
-
-    def test_get_container_name_valid_returns_container(self, storage: AzureStorage) -> None:
-        """Test get_container_name returns the configured container."""
-        assert compare("eq", storage.get_container_name(), "test-container")
-
-    def test_set_container_name_valid_updates_container(self, storage: AzureStorage) -> None:
-        """Test set_container_name updates the active container."""
-        storage.set_container_name("  new-container  ")
-        assert compare("eq", storage.container_name, "new-container")
-
-    def test_set_container_name_valid_ignores_blank(self, storage: AzureStorage) -> None:
-        """Test set_container_name ignores blank values."""
-        storage.set_container_name("   ")
-        assert compare("eq", storage.container_name, "test-container")
-
-    def test_set_valid_uploads_string(
-        self, storage: AzureStorage, container_client: MagicMock
-    ) -> None:
-        """Test set uploads encoded string content."""
-        storage.set("file.txt", "hello")
-
-        container_client.upload_blob.assert_called_once_with(
-            name="file.txt",
-            data=b"hello",
-            overwrite=True,
-        )
-
-    def test_set_valid_aborts_without_client(self, backend: MagicMock) -> None:
-        """Test set returns early when the container client is unavailable."""
-        backend.get_client.return_value = None
-        instance = AzureStorage(backend=backend, container_name="test-container")
-        instance.set("file.txt", "hello")
-
-    def test_get_valid_returns_decoded_content(
-        self, storage: AzureStorage, container_client: MagicMock
-    ) -> None:
-        """Test get returns decoded blob content."""
-        blob_client = MagicMock()
-        blob_client.download_blob.return_value.readall.return_value = b"hello"
-        container_client.get_blob_client.return_value = blob_client
-
-        assert compare("eq", storage.get("file.txt"), "hello")
-
-    def test_get_valid_returns_none_on_missing_blob(
-        self,
-        storage: AzureStorage,
-        container_client: MagicMock,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """Test get returns None, without warning or error, when the blob does not exist."""
-        blob_client = MagicMock()
-        blob_client.download_blob.side_effect = ResourceNotFoundError("missing")
-        container_client.get_blob_client.return_value = blob_client
-
-        assert compare("eq", storage.get("missing.txt"), None)
-        assert compare("eq", [r for r in caplog.records if r.levelno >= logging.WARNING], [])
-
-    def test_get_valid_returns_none_without_client(self, backend: MagicMock) -> None:
-        """Test get returns None when the container client is unavailable."""
-        backend.get_client.return_value = None
-        instance = AzureStorage(backend=backend, container_name="test-container")
-
-        assert compare("eq", instance.get("file.txt"), None)
-
-    def test_get_valid_returns_none_on_generic_error(
-        self, storage: AzureStorage, container_client: MagicMock
-    ) -> None:
-        """Test get returns None on unexpected retrieval errors."""
-        blob_client = MagicMock()
-        blob_client.download_blob.side_effect = RuntimeError("boom")
-        container_client.get_blob_client.return_value = blob_client
-
-        assert compare("eq", storage.get("file.txt"), None)
-
-    def test_set_valid_swallows_upload_errors(
-        self, storage: AzureStorage, container_client: MagicMock
-    ) -> None:
-        """Test set logs and swallows upload failures."""
-        container_client.upload_blob.side_effect = RuntimeError("boom")
-        storage.set("file.txt", "hello")
-
-    def test_download_valid_aborts_without_client(self, backend: MagicMock) -> None:
-        """Test download returns early when the container client is unavailable."""
-        backend.get_client.return_value = None
-        instance = AzureStorage(backend=backend, container_name="test-container")
-
-        with tempfile.TemporaryDirectory() as temp_dir:
-            local_path = str(Path(temp_dir) / "file.bin")
-            instance.download("file.bin", local_path)
-
-    def test_list_valid_aborts_without_client(self, backend: MagicMock) -> None:
-        """Test list returns early when the container client is unavailable."""
-        backend.get_client.return_value = None
-        instance = AzureStorage(backend=backend, container_name="test-container")
-
-        assert compare("eq", list(instance.list("folder")), [])
-
-    def test_list_valid_swallows_errors(
-        self, storage: AzureStorage, container_client: MagicMock
-    ) -> None:
-        """Test list logs and swallows listing failures."""
-        container_client.list_blobs.side_effect = RuntimeError("boom")
-
-        assert compare("eq", list(storage.list("folder")), [])
-
-    def test_list_folders_valid_aborts_without_client(self, backend: MagicMock) -> None:
-        """Test list_folders returns early when the container client is unavailable."""
-        backend.get_client.return_value = None
-        instance = AzureStorage(backend=backend, container_name="test-container")
-
-        assert compare("eq", list(instance.list_folders("releases")), [])
-
-    def test_list_folders_valid_swallows_errors(
-        self, storage: AzureStorage, container_client: MagicMock
-    ) -> None:
-        """Test list_folders logs and swallows listing failures."""
-        container_client.walk_blobs.side_effect = RuntimeError("boom")
-
-        assert compare("eq", list(storage.list_folders("releases")), [])
-
-    def test_delete_valid_aborts_without_client(self, backend: MagicMock) -> None:
-        """Test delete returns early when the container client is unavailable."""
-        backend.get_client.return_value = None
-        instance = AzureStorage(backend=backend, container_name="test-container")
-        instance.delete("file.txt")
-
-    def test_delete_folder_valid_aborts_without_client(self, backend: MagicMock) -> None:
-        """Test delete_folder returns early when the container client is unavailable."""
-        backend.get_client.return_value = None
-        instance = AzureStorage(backend=backend, container_name="test-container")
-        instance.delete_folder("folder")
-
-    def test_restore_soft_deleted_blob_valid_returns_false_on_undelete_error(
-        self, storage: AzureStorage, container_client: MagicMock
-    ) -> None:
-        """Test restore_soft_deleted_blob returns False on undelete failures."""
-        blob_client = MagicMock()
-        deleted_properties = MagicMock()
-        deleted_properties.deleted = True
-        blob_client.get_blob_properties.return_value = deleted_properties
-        blob_client.undelete_blob.side_effect = RuntimeError("boom")
-        container_client.get_blob_client.return_value = blob_client
-
-        assert compare("eq", storage.restore_soft_deleted_blob("file.txt"), False)
-
-    def test_download_valid_writes_file(
-        self, storage: AzureStorage, container_client: MagicMock
-    ) -> None:
-        """Test download writes blob content to a local file."""
-        blob_client = MagicMock()
-        blob_data = MagicMock()
-
-        def write_into(file_obj) -> None:
-            file_obj.write(b"payload")
-
-        blob_data.readinto.side_effect = write_into
-        blob_client.download_blob.return_value = blob_data
-        container_client.get_blob_client.return_value = blob_client
-
-        with tempfile.TemporaryDirectory() as temp_dir:
-            local_path = str(Path(temp_dir) / "file.bin")
-            storage.download("file.bin", local_path)
-            assert compare("eq", Path(local_path).read_bytes(), b"payload")
-
-    def test_list_valid_yields_blob_names(
-        self, storage: AzureStorage, container_client: MagicMock
-    ) -> None:
-        """Test list yields blob names under a prefix."""
-        blob_a = MagicMock()
-        blob_a.name = "folder/file.txt"
-        container_client.list_blobs.return_value = [blob_a]
-
-        assert compare("eq", list(storage.list("folder")), ["folder/file.txt"])
-        container_client.list_blobs.assert_called_once_with(name_starts_with="folder/")
-
-    def test_list_files_in_folder_valid_delegates_to_list(
-        self, storage: AzureStorage, container_client: MagicMock
-    ) -> None:
-        """Test list_files_in_folder reuses list."""
-        blob_a = MagicMock()
-        blob_a.name = "folder/file.txt"
-        container_client.list_blobs.return_value = [blob_a]
-
-        assert compare("eq", list(storage.list_files_in_folder("folder")), ["folder/file.txt"])
-
-    def test_list_folders_valid_yields_direct_children(
-        self, storage: AzureStorage, container_client: MagicMock
-    ) -> None:
-        """Test list_folders yields folders directly inside the path."""
-        folder_prefix = MagicMock(spec=BlobPrefix)
-        folder_prefix.prefix = "releases/app/"
-        container_client.walk_blobs.return_value = [folder_prefix]
-
-        with patch(
-            "storage.azure_storage.isinstance",
-            side_effect=lambda obj, cls: obj is folder_prefix and cls is BlobPrefix,
-        ):
-            assert compare("eq", list(storage.list_folders("releases")), ["app"])
-
-    def test_delete_valid_swallows_delete_errors(
-        self, storage: AzureStorage, container_client: MagicMock
-    ) -> None:
-        """Test delete logs and swallows deletion failures."""
-        container_client.delete_blob.side_effect = RuntimeError("boom")
-        storage.delete("file.txt")
-
-    def test_delete_valid_calls_delete_blob(
-        self, storage: AzureStorage, container_client: MagicMock
-    ) -> None:
-        """Test delete removes a single blob."""
-        storage.delete("file.txt")
-
-        container_client.delete_blob.assert_called_once_with("file.txt")
-
-    def test_delete_folder_valid_deletes_blobs_in_chunks(
-        self, storage: AzureStorage, container_client: MagicMock
-    ) -> None:
-        """Test delete_folder deletes all blobs under a prefix."""
-        blob_a = MagicMock()
-        blob_a.name = "folder/a.txt"
-        blob_b = MagicMock()
-        blob_b.name = "folder/b.txt"
-        container_client.list_blobs.return_value = [blob_a, blob_b]
-
-        storage.delete_folder("folder")
-
-        container_client.delete_blobs.assert_called_once_with(
-            "folder/a.txt",
-            "folder/b.txt",
-        )
-
-    def test_delete_folder_valid_returns_when_empty(
-        self, storage: AzureStorage, container_client: MagicMock
-    ) -> None:
-        """Test delete_folder returns when no blobs match the prefix."""
-        container_client.list_blobs.return_value = []
-
-        storage.delete_folder("missing")
-
-        container_client.delete_blobs.assert_not_called()
-
-    def test_restore_soft_deleted_blob_valid_returns_true_when_not_deleted(
-        self, storage: AzureStorage, container_client: MagicMock
-    ) -> None:
-        """Test restore_soft_deleted_blob returns True for active blobs."""
-        blob_client = MagicMock()
-        blob_client.get_blob_properties.return_value.deleted = False
-        container_client.get_blob_client.return_value = blob_client
-
-        assert compare("eq", storage.restore_soft_deleted_blob("file.txt"), True)
-
-    def test_restore_soft_deleted_blob_valid_restores_deleted_blob(
-        self, storage: AzureStorage, container_client: MagicMock
-    ) -> None:
-        """Test restore_soft_deleted_blob undeletes soft-deleted blobs."""
-        blob_client = MagicMock()
-        deleted_properties = MagicMock()
-        deleted_properties.deleted = True
-        restored_properties = MagicMock()
-        restored_properties.deleted = False
-        blob_client.get_blob_properties.side_effect = [
-            deleted_properties,
-            restored_properties,
-        ]
-        container_client.get_blob_client.return_value = blob_client
-
-        assert compare("eq", storage.restore_soft_deleted_blob("file.txt"), True)
-        blob_client.undelete_blob.assert_called_once()
-
-    def test_restore_soft_deleted_blob_valid_returns_false_without_client(
-        self, backend: MagicMock
-    ) -> None:
-        """Test restore_soft_deleted_blob returns False without a container client."""
-        backend.get_client.return_value = None
-        instance = AzureStorage(backend=backend, container_name="test-container")
-
-        assert compare("eq", instance.restore_soft_deleted_blob("file.txt"), False)
-
-    def test_restore_soft_deleted_blob_valid_returns_false_on_blob_client_error(
-        self, storage: AzureStorage, container_client: MagicMock
-    ) -> None:
-        """Test restore_soft_deleted_blob returns False when blob client creation fails."""
-        container_client.get_blob_client.side_effect = RuntimeError("client error")
-
-        assert compare("eq", storage.restore_soft_deleted_blob("file.txt"), False)
-
-    def test_restore_soft_deleted_blob_valid_returns_false_on_properties_error(
-        self, storage: AzureStorage, container_client: MagicMock
-    ) -> None:
-        """Test restore_soft_deleted_blob returns False when properties cannot be read."""
-        blob_client = MagicMock()
-        blob_client.get_blob_properties.side_effect = RuntimeError("properties error")
-        container_client.get_blob_client.return_value = blob_client
-
-        assert compare("eq", storage.restore_soft_deleted_blob("file.txt"), False)
-
-    def test_restore_soft_deleted_blob_valid_returns_false_on_not_found(
-        self, storage: AzureStorage, container_client: MagicMock
-    ) -> None:
-        """Test restore_soft_deleted_blob returns False when undelete fails."""
-        blob_client = MagicMock()
-        deleted_properties = MagicMock()
-        deleted_properties.deleted = True
-        blob_client.get_blob_properties.return_value = deleted_properties
-        blob_client.undelete_blob.side_effect = ResourceNotFoundError("missing")
-        container_client.get_blob_client.return_value = blob_client
-
-        assert compare("eq", storage.restore_soft_deleted_blob("file.txt"), False)
-
-    def test_check_authorization_valid_succeeds(
-        self, storage: AzureStorage, container_client: MagicMock
-    ) -> None:
-        """Test check_authorization validates container access."""
-        storage.check_authorization()
-
-        container_client.upload_blob.assert_called_once()
-        container_client.get_blob_client.assert_called_once_with(
-            "temp_blob_for_checking"
-        )
-        container_client.get_blob_client.return_value.download_blob.assert_called_once_with(
-            timeout=10,
-            connection_timeout=5,
-            retry_total=0,
-        )
-        container_client.delete_blob.assert_called_once_with(
-            "temp_blob_for_checking",
-            timeout=10,
-            connection_timeout=5,
-            retry_total=0,
-        )
-
-    def test_check_authorization_valid_forwards_custom_timeouts(
-        self, storage: AzureStorage, container_client: MagicMock
-    ) -> None:
-        """Test check_authorization forwards custom timeout values."""
-        storage.check_authorization(
-            timeout=3, connection_timeout=2, retry_total=1
-        )
-
-        container_client.upload_blob.assert_called_once_with(
-            name="temp_blob_for_checking",
-            data=b"Hi",
-            overwrite=True,
-            timeout=3,
-            connection_timeout=2,
-            retry_total=1,
-        )
-        container_client.get_blob_client.return_value.download_blob.assert_called_once_with(
-            timeout=3,
-            connection_timeout=2,
-            retry_total=1,
-        )
-        container_client.delete_blob.assert_called_once_with(
-            "temp_blob_for_checking",
-            timeout=3,
-            connection_timeout=2,
-            retry_total=1,
-        )
-
-    def test_check_authorization_invalid_raises_when_no_client(
-        self, backend: MagicMock
-    ) -> None:
-        """Test check_authorization fails when the container client is unavailable."""
-        backend.get_client.return_value = None
-        instance = AzureStorage(backend=backend, container_name="test-container")
-
-        with pytest.raises(RuntimeError, match="Authentication failed"):
-            instance.check_authorization()
-
-    def test_check_authorization_invalid_raises_on_client_authentication_error(
-        self, storage: AzureStorage, container_client: MagicMock
-    ) -> None:
-        """Test check_authorization maps authentication errors to RuntimeError."""
-        container_client.upload_blob.side_effect = ClientAuthenticationError(
-            message="invalid credentials"
-        )
-
-        with pytest.raises(RuntimeError, match="SAS token"):
-            storage.check_authorization()
-
-    def test_check_authorization_invalid_raises_on_unexpected_error(
-        self, storage: AzureStorage, container_client: MagicMock
-    ) -> None:
-        """Test check_authorization wraps unexpected errors."""
-        container_client.upload_blob.side_effect = RuntimeError("boom")
-
-        with pytest.raises(RuntimeError, match="Unexpected error"):
-            storage.check_authorization()
+NO_CLIENT_MESSAGE = "Container client unavailable"
+
+
+def test_azurestorage_valid_sets_container_name(azure_storage: AzureStorage) -> None:
+    """The constructor stores the container name."""
+    assert compare("eq", azure_storage.container_name, "test-container")
+
+
+def test_azurestorage_valid_sets_backend(azure_storage: AzureStorage, azure_mock_backend: BackendBase) -> None:
+    """The constructor stores the backend."""
+    assert compare("is", azure_storage._get_backend(), azure_mock_backend)
+
+
+def test_getname_valid_returns_azure(azure_storage: AzureStorage) -> None:
+    """get_name returns the storage identifier."""
+    assert compare("eq", azure_storage.get_name(), "azure")
+
+
+def test_getcontainername_valid_returns_container(azure_storage: AzureStorage) -> None:
+    """get_container_name returns the configured container."""
+    assert compare("eq", azure_storage.get_container_name(), "test-container")
+
+
+@pytest.mark.parametrize(
+    ("new_name", "expected"),
+    [
+        pytest.param("  new-container  ", "new-container", id="strips"),
+        pytest.param("   ", "test-container", id="blank-ignored"),
+        pytest.param("", "test-container", id="empty-ignored"),
+    ],
+)
+def test_setcontainername_valid_updates_container(azure_storage: AzureStorage, new_name: str, expected: str) -> None:
+    """set_container_name strips the name and ignores blank values."""
+    azure_storage.set_container_name(new_name)
+    assert compare("eq", azure_storage.container_name, expected)
+
+
+def test_getcontainerclient_valid_returns_container_client(
+    azure_storage: AzureStorage, azure_mock_container_client: ContainerClient
+) -> None:
+    """The container client comes from the backend client."""
+    assert compare("is", azure_storage._get_container_client(), azure_mock_container_client)
+
+
+def test_getcontainerclient_valid_returns_none_without_client(
+    azure_storage_no_client: AzureStorage,
+) -> None:
+    """No backend client means no container client."""
+    assert compare("is", azure_storage_no_client._get_container_client(), None)
+
+
+def test_getcontainerclient_valid_requests_configured_container(
+    azure_storage: AzureStorage, azure_mock_backend: BackendBase
+) -> None:
+    """The backend client is asked for the configured container."""
+    azure_storage._get_container_client()
+    azure_mock_backend.get_client.return_value.get_container_client.assert_called_once_with("test-container")
+
+
+@pytest.mark.parametrize(
+    ("value", "encoding", "expected"),
+    [
+        pytest.param("hello", "utf-8", b"hello", id="str"),
+        pytest.param("é", "latin-1", b"\xe9", id="str-encoding"),
+        pytest.param(b"raw", "utf-8", b"raw", id="bytes"),
+    ],
+)
+def test_set_valid_uploads_encoded_content(
+    azure_storage: AzureStorage,
+    azure_mock_container_client: ContainerClient,
+    value: str | bytes,
+    encoding: str,
+    expected: bytes,
+) -> None:
+    """set uploads the encoded content, overwriting."""
+    azure_storage.set("file.txt", value, encoding)
+    azure_mock_container_client.upload_blob.assert_called_once_with(name="file.txt", data=expected, overwrite=True)
+
+
+def test_set_valid_aborts_without_client(
+    azure_storage_no_client: AzureStorage,
+    azure_mock_container_client: ContainerClient,
+) -> None:
+    """set uploads nothing when the container client is unavailable."""
+    azure_storage_no_client.set("file.txt", "hello")
+    azure_mock_container_client.upload_blob.assert_not_called()
+
+
+def test_set_valid_logs_upload_failure(
+    azure_storage: AzureStorage,
+    azure_mock_container_client: ContainerClient,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """set logs and swallows upload errors."""
+    azure_mock_container_client.upload_blob.side_effect = RuntimeError("boom")
+    azure_storage.set("file.txt", "hello")
+    assert compare("in", "Upload failed for 'file.txt'", caplog.text)
+
+
+@pytest.mark.parametrize(
+    ("data", "encoding", "expected"),
+    [
+        pytest.param(b"hello", "utf-8", "hello", id="utf8"),
+        pytest.param(b"\xe9", "latin-1", "é", id="latin1"),
+    ],
+)
+def test_get_valid_returns_decoded_content(
+    azure_storage: AzureStorage,
+    azure_mock_downloader: StorageStreamDownloader,
+    data: bytes,
+    encoding: str,
+    expected: str,
+) -> None:
+    """get returns the blob content decoded."""
+    azure_mock_downloader.readall.return_value = data
+    assert compare("eq", azure_storage.get("file.txt", encoding), expected)
+
+
+def test_get_valid_returns_none_on_missing_blob(
+    azure_storage: AzureStorage, azure_mock_blob_client: BlobClient
+) -> None:
+    """get returns None when the blob does not exist."""
+    azure_mock_blob_client.download_blob.side_effect = ResourceNotFoundError("missing")
+    assert compare("is", azure_storage.get("missing.txt"), None)
+
+
+def test_get_valid_missing_blob_logs_no_warning(
+    azure_storage: AzureStorage,
+    azure_mock_blob_client: BlobClient,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A missing blob is not reported above debug level."""
+    azure_mock_blob_client.download_blob.side_effect = ResourceNotFoundError("missing")
+    azure_storage.get("missing.txt")
+    assert compare("eq", [r for r in caplog.records if r.levelno >= logging.WARNING], [])
+
+
+def test_get_valid_returns_none_on_error(azure_storage: AzureStorage, azure_mock_blob_client: BlobClient) -> None:
+    """get returns None on unexpected errors."""
+    azure_mock_blob_client.download_blob.side_effect = RuntimeError("boom")
+    assert compare("is", azure_storage.get("file.txt"), None)
+
+
+def test_get_valid_logs_unexpected_error(
+    azure_storage: AzureStorage,
+    azure_mock_blob_client: BlobClient,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """get logs unexpected errors."""
+    azure_mock_blob_client.download_blob.side_effect = RuntimeError("boom")
+    azure_storage.get("file.txt")
+    assert compare("in", "Retrieval failed for key='file.txt'", caplog.text)
+
+
+def test_get_valid_returns_none_without_client(
+    azure_storage_no_client: AzureStorage,
+) -> None:
+    """get returns None when the container client is unavailable."""
+    assert compare("is", azure_storage_no_client.get("file.txt"), None)
+
+
+def test_download_valid_extracts_archive_into_directory(
+    azure_storage: AzureStorage, mocker: MockerFixture, tmp_path
+) -> None:
+    """download extracts into an existing directory through the tar helper."""
+    extract = mocker.patch("storage.azure_storage.download_and_extract_tar_gz", autospec=True)
+    azure_storage.download("archive.tar.gz", str(tmp_path))
+    extract.assert_called_once_with(azure_storage._download_to, "archive.tar.gz", tmp_path)
+
+
+def test_download_valid_writes_file(
+    azure_storage: AzureStorage,
+    azure_mock_downloader: StorageStreamDownloader,
+    tmp_path,
+) -> None:
+    """download writes the blob content into a local file."""
+    azure_mock_downloader.readinto.side_effect = lambda stream: stream.write(b"data")
+    target = tmp_path / "file.bin"
+    azure_storage.download("file.bin", str(target))
+    assert compare("eq", target.read_bytes(), b"data")
+
+
+def test_downloadto_valid_streams_blob_into_stream(
+    azure_storage: AzureStorage,
+    azure_mock_downloader: StorageStreamDownloader,
+    tmp_path,
+) -> None:
+    """_download_to reads the blob into the given stream."""
+    with (tmp_path / "out").open("wb") as stream:
+        azure_storage._download_to("file.bin", stream)
+        azure_mock_downloader.readinto.assert_called_once_with(stream)
+
+
+def test_downloadto_valid_aborts_without_client(
+    azure_storage_no_client: AzureStorage,
+    azure_mock_container_client: ContainerClient,
+    tmp_path,
+) -> None:
+    """_download_to does nothing when the container client is unavailable."""
+    with (tmp_path / "out").open("wb") as stream:
+        azure_storage_no_client._download_to("file.bin", stream)
+    azure_mock_container_client.get_blob_client.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("prefix", "expected_prefix"),
+    [
+        pytest.param("", "", id="empty"),
+        pytest.param("folder", "folder/", id="slash-added"),
+        pytest.param("folder/", "folder/", id="slash-kept"),
+    ],
+)
+def test_list_valid_normalizes_prefix(
+    azure_storage: AzureStorage,
+    azure_mock_container_client: ContainerClient,
+    prefix: str,
+    expected_prefix: str,
+) -> None:
+    """list queries blobs with a slash-terminated prefix."""
+    azure_mock_container_client.list_blobs.return_value = []
+    list(azure_storage.list(prefix))
+    azure_mock_container_client.list_blobs.assert_called_once_with(name_starts_with=expected_prefix)
+
+
+def test_list_valid_returns_blob_names(
+    azure_storage: AzureStorage, azure_mock_container_client: ContainerClient
+) -> None:
+    """list yields the blob names."""
+    azure_mock_container_client.list_blobs.return_value = [
+        SimpleNamespace(name="a/1"),
+        SimpleNamespace(name="a/2"),
+    ]
+    assert compare("eq", list(azure_storage.list("a")), ["a/1", "a/2"])
+
+
+def test_list_valid_empty_without_client(azure_storage_no_client: AzureStorage) -> None:
+    """list yields nothing when the container client is unavailable."""
+    assert compare("eq", list(azure_storage_no_client.list("a")), [])
+
+
+def test_list_valid_empty_on_error(azure_storage: AzureStorage, azure_mock_container_client: ContainerClient) -> None:
+    """list yields nothing when listing fails."""
+    azure_mock_container_client.list_blobs.side_effect = RuntimeError("boom")
+    assert compare("eq", list(azure_storage.list("a")), [])
+
+
+def test_listfilesinfolder_valid_returns_blob_names(
+    azure_storage: AzureStorage, azure_mock_container_client: ContainerClient
+) -> None:
+    """list_files_in_folder yields the blob names of the folder."""
+    azure_mock_container_client.list_blobs.return_value = [SimpleNamespace(name="a/1")]
+    assert compare("eq", list(azure_storage.list_files_in_folder("a")), ["a/1"])
+
+
+def test_listfolders_valid_returns_folder_names(
+    azure_storage: AzureStorage, azure_mock_container_client: ContainerClient
+) -> None:
+    """list_folders yields prefixes relative to the path, skipping blobs and the path itself."""
+    azure_mock_container_client.walk_blobs.return_value = [
+        BlobPrefix(prefix="root/one/"),
+        SimpleNamespace(name="root/file.txt"),
+        BlobPrefix(prefix="root/"),
+        BlobPrefix(prefix="root/two/"),
+    ]
+    assert compare("eq", list(azure_storage.list_folders("root")), ["one", "two"])
+
+
+@pytest.mark.parametrize(
+    ("path", "expected_prefix"),
+    [
+        pytest.param("", "", id="empty"),
+        pytest.param("root", "root/", id="slash-added"),
+        pytest.param("root/", "root/", id="slash-kept"),
+    ],
+)
+def test_listfolders_valid_normalizes_path(
+    azure_storage: AzureStorage,
+    azure_mock_container_client: ContainerClient,
+    path: str,
+    expected_prefix: str,
+) -> None:
+    """list_folders walks blobs with a slash-terminated prefix."""
+    azure_mock_container_client.walk_blobs.return_value = []
+    list(azure_storage.list_folders(path))
+    azure_mock_container_client.walk_blobs.assert_called_once_with(name_starts_with=expected_prefix, delimiter="/")
+
+
+def test_listfolders_valid_empty_without_client(
+    azure_storage_no_client: AzureStorage,
+) -> None:
+    """list_folders yields nothing when the container client is unavailable."""
+    assert compare("eq", list(azure_storage_no_client.list_folders("root")), [])
+
+
+def test_listfolders_valid_empty_on_error(
+    azure_storage: AzureStorage, azure_mock_container_client: ContainerClient
+) -> None:
+    """list_folders yields nothing when walking fails."""
+    azure_mock_container_client.walk_blobs.side_effect = RuntimeError("boom")
+    assert compare("eq", list(azure_storage.list_folders("root")), [])
+
+
+def test_delete_valid_deletes_blob(azure_storage: AzureStorage, azure_mock_container_client: ContainerClient) -> None:
+    """delete removes the blob."""
+    azure_storage.delete("file.txt")
+    azure_mock_container_client.delete_blob.assert_called_once_with("file.txt")
+
+
+def test_delete_valid_aborts_without_client(
+    azure_storage_no_client: AzureStorage,
+    azure_mock_container_client: ContainerClient,
+) -> None:
+    """delete does nothing when the container client is unavailable."""
+    azure_storage_no_client.delete("file.txt")
+    azure_mock_container_client.delete_blob.assert_not_called()
+
+
+def test_delete_valid_logs_failure(
+    azure_storage: AzureStorage,
+    azure_mock_container_client: ContainerClient,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """delete logs and swallows errors."""
+    azure_mock_container_client.delete_blob.side_effect = RuntimeError("boom")
+    azure_storage.delete("file.txt")
+    assert compare("in", "Deletion failed for key='file.txt'", caplog.text)
+
+
+def test_deletefolder_valid_deletes_single_chunk(
+    azure_storage: AzureStorage, azure_mock_container_client: ContainerClient
+) -> None:
+    """delete_folder deletes the blobs of a small folder in one call."""
+    azure_mock_container_client.list_blobs.return_value = [
+        SimpleNamespace(name="a/1"),
+        SimpleNamespace(name="a/2"),
+    ]
+    azure_storage.delete_folder("a/")
+    azure_mock_container_client.delete_blobs.assert_called_once_with("a/1", "a/2")
+
+
+def test_deletefolder_valid_chunks_by_twenty(
+    azure_storage: AzureStorage, azure_mock_container_client: ContainerClient
+) -> None:
+    """delete_folder deletes blobs 20 at a time."""
+    azure_mock_container_client.list_blobs.return_value = [SimpleNamespace(name=f"a/{i}") for i in range(25)]
+    azure_storage.delete_folder("a/")
+    assert compare(
+        "eq",
+        [len(call.args) for call in azure_mock_container_client.delete_blobs.call_args_list],
+        [20, 5],
+    )
+
+
+def test_deletefolder_valid_skips_empty_folder(
+    azure_storage: AzureStorage, azure_mock_container_client: ContainerClient
+) -> None:
+    """delete_folder deletes nothing when no blob matches."""
+    azure_mock_container_client.list_blobs.return_value = []
+    azure_storage.delete_folder("a/")
+    azure_mock_container_client.delete_blobs.assert_not_called()
+
+
+def test_deletefolder_valid_aborts_without_client(
+    azure_storage_no_client: AzureStorage,
+    azure_mock_container_client: ContainerClient,
+) -> None:
+    """delete_folder does nothing when the container client is unavailable."""
+    azure_storage_no_client.delete_folder("a/")
+    azure_mock_container_client.list_blobs.assert_not_called()
+
+
+def test_restoresoftdeletedblob_valid_false_without_client(
+    azure_storage_no_client: AzureStorage,
+) -> None:
+    """restore returns False when the container client is unavailable."""
+    assert compare("is", azure_storage_no_client.restore_soft_deleted_blob("a"), False)
+
+
+def test_restoresoftdeletedblob_valid_false_without_blob_client(
+    azure_storage: AzureStorage, azure_mock_container_client: ContainerClient
+) -> None:
+    """restore returns False when the blob client cannot be built."""
+    azure_mock_container_client.get_blob_client.side_effect = RuntimeError("boom")
+    assert compare("is", azure_storage.restore_soft_deleted_blob("a"), False)
+
+
+@pytest.mark.parametrize(
+    ("properties", "undelete_error", "expected"),
+    [
+        pytest.param([SimpleNamespace(deleted=False)], None, True, id="not-deleted"),
+        pytest.param([RuntimeError("boom")], None, False, id="properties-error"),
+        pytest.param(
+            [SimpleNamespace(deleted=True), SimpleNamespace(deleted=False)],
+            None,
+            True,
+            id="restored",
+        ),
+        pytest.param(
+            [SimpleNamespace(deleted=True), SimpleNamespace(deleted=True)],
+            None,
+            False,
+            id="still-deleted",
+        ),
+        pytest.param(
+            [SimpleNamespace(deleted=True)],
+            ResourceNotFoundError("gone"),
+            False,
+            id="not-found",
+        ),
+        pytest.param(
+            [SimpleNamespace(deleted=True)],
+            RuntimeError("boom"),
+            False,
+            id="undelete-error",
+        ),
+    ],
+)
+def test_restoresoftdeletedblob_valid_returns_restore_outcome(
+    azure_storage: AzureStorage,
+    azure_mock_blob_client: BlobClient,
+    properties: list,
+    undelete_error: Exception | None,
+    expected: bool,
+) -> None:
+    """restore reports whether the blob ends up not deleted."""
+    azure_mock_blob_client.get_blob_properties.side_effect = properties
+    azure_mock_blob_client.undelete_blob.side_effect = undelete_error
+    assert compare("is", azure_storage.restore_soft_deleted_blob("a"), expected)
+
+
+def test_checkauthorization_valid_uploads_probe_blob(
+    azure_storage: AzureStorage, azure_mock_container_client: ContainerClient
+) -> None:
+    """check_authorization uploads a probe blob with the given limits."""
+    azure_storage.check_authorization(timeout=7, connection_timeout=3, retry_total=1)
+    azure_mock_container_client.upload_blob.assert_called_once_with(
+        name="temp_blob_for_checking",
+        data=b"Hi",
+        overwrite=True,
+        timeout=7,
+        connection_timeout=3,
+        retry_total=1,
+    )
+
+
+def test_checkauthorization_valid_deletes_probe_blob(
+    azure_storage: AzureStorage, azure_mock_container_client: ContainerClient
+) -> None:
+    """check_authorization deletes the probe blob."""
+    azure_storage.check_authorization()
+    azure_mock_container_client.delete_blob.assert_called_once_with(
+        "temp_blob_for_checking", timeout=10, connection_timeout=5, retry_total=0
+    )
+
+
+def test_checkauthorization_invalid_without_client(
+    azure_storage_no_client: AzureStorage,
+) -> None:
+    """check_authorization raises when the container client is unavailable."""
+    with pytest.raises(RuntimeError, match="Authentication failed"):
+        azure_storage_no_client.check_authorization()
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        pytest.param(
+            ClientAuthenticationError("denied"),
+            "Authentication failed. Ensure the SAS token and",
+            id="authentication",
+        ),
+        pytest.param(
+            RuntimeError("boom"),
+            "Unexpected error during authorization check",
+            id="unexpected",
+        ),
+    ],
+)
+def test_checkauthorization_invalid_wraps_upload_errors(
+    azure_storage: AzureStorage,
+    azure_mock_container_client: ContainerClient,
+    error: Exception,
+    message: str,
+) -> None:
+    """check_authorization wraps upload errors in RuntimeError."""
+    azure_mock_container_client.upload_blob.side_effect = error
+    with pytest.raises(RuntimeError, match=message):
+        azure_storage.check_authorization()

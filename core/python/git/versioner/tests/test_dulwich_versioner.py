@@ -1,1027 +1,1364 @@
-"""Tests for Dulwich versioner module."""
+"""Unit tests for the Dulwich versioner: dulwich is mocked at its use site."""
 
+from contextlib import suppress
 from pathlib import Path
-from unittest.mock import ANY, MagicMock, patch
 
 import pytest
-from dulwich.client import LsRemoteResult
+from dulwich.diff_tree import CHANGE_ADD, CHANGE_DELETE, CHANGE_MODIFY, TreeChange, TreeEntry
 from dulwich.errors import GitProtocolError, NotGitRepository
+from dulwich.objects import Blob, Tag
 from dulwich.porcelain import Error as DulwichPorcelainError
+from dulwich.porcelain import GitStatus
+from pytest_mock import MockerFixture
 
-from git.auth_protocol import GitAuthProtocol
+from git.versioner.author import Author
 from git.versioner.base import VersionerBase
-from git.versioner.errors import DetachedHeadError, MergeConflictError, VersionerError
-from git.versioner.dulwich_versioner import DulwichVersioner
+from git.versioner.dulwich_versioner import (
+    DEFAULT_AUTHOR,
+    DulwichVersioner,
+    _has_non_ignored_file,
+    _is_untracked_directory,
+    _tracked_directories,
+    _untracked_paths,
+)
+from git.versioner.errors import (
+    BranchNotFoundError,
+    DetachedHeadError,
+    MergeConflictError,
+    NoSuchRepositoryPathError,
+    NotAGitRepositoryError,
+    RemoteNotFoundError,
+    VersionerError,
+)
+from git.versioner.pull_result import PullResult
+from git.versioner.status import RepoStatus
 from utils.utils_for_unit_tests import compare
 
+MODULE = "git.versioner.dulwich_versioner"
+CLEAN_STAGED = {"add": [], "delete": [], "modify": []}
+HEAD_REF = b"refs/remotes/origin/HEAD"
+DULWICH_ERRORS = [GitProtocolError("boom"), DulwichPorcelainError("boom")]
 
-@pytest.fixture
-def bare_versioner() -> DulwichVersioner:
-    """Create a DulwichVersioner without authentication."""
-    return DulwichVersioner()
+
+def _write(root: Path, *names: str) -> None:
+    """Create the given files (and their directories) under ``root``."""
+    for name in names:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x")
 
 
-class TestDulwichVersioner:
-    """Test cases for DulwichVersioner."""
+# --- _tracked_directories ---
 
-    @pytest.fixture
-    def versioner(self) -> DulwichVersioner:
-        """Create a DulwichVersioner for testing."""
-        return DulwichVersioner()
 
-    @pytest.fixture
-    def versioner_with_auth(self) -> DulwichVersioner:
-        """Create a DulwichVersioner with authentication for testing."""
-        mock_auth = MagicMock(spec=GitAuthProtocol)
-        return DulwichVersioner(mock_auth)
+def test_trackeddirectories_valid_collects_every_parent_directory() -> None:
+    assert compare("eq", _tracked_directories([b"a/b/c.txt", b"top.txt"]), {"", "a", "a/b"})
 
-    @pytest.fixture
-    def mock_auth(self) -> MagicMock:
-        """Create mock authentication with username/password remote kwargs."""
-        mock_auth = MagicMock(spec=GitAuthProtocol)
-        mock_auth.remote_kwargs.return_value = {
-            "username": "user",
-            "password": "pass",
-        }
-        return mock_auth
 
-    def test_inherits_from_versioner_base(self) -> None:
-        """Test that DulwichVersioner inherits from VersionerBase."""
-        assert issubclass(DulwichVersioner, VersionerBase)
+# --- _has_non_ignored_file ---
 
-    def test_initialization_with_auth(self, mock_auth: MagicMock) -> None:
-        """Test initialization with authentication."""
-        versioner = DulwichVersioner(auth=mock_auth)
-        assert versioner._get_auth() == mock_auth
 
-    def test_initialization_without_auth(self) -> None:
-        """Test initialization without authentication."""
-        versioner = DulwichVersioner()
-        assert versioner._get_auth() is None
+@pytest.mark.parametrize(
+    "files, ignored, expected",
+    [
+        pytest.param(["new.txt"], [], True, id="plain-file"),
+        pytest.param(["sub/deep/new.txt"], [], True, id="nested-file"),
+        pytest.param(["debug.log"], ["d/debug.log"], False, id="only-ignored-file"),
+        pytest.param([], [], False, id="empty-directory"),
+    ],
+)
+def test_hasnonignoredfile_valid_scans_directory(
+    mock_ignore_manager, tmp_path: Path, files: list[str], ignored: list[str], expected: bool
+) -> None:
+    _write(tmp_path / "d", *files)
+    (tmp_path / "d").mkdir(exist_ok=True)
+    mock_ignore_manager.is_ignored.side_effect = lambda rel: rel in ignored
+    assert compare("eq", _has_non_ignored_file(str(tmp_path / "d"), "d", mock_ignore_manager), expected)
 
-    def test_get_remote_kwargs_without_auth(self, versioner: DulwichVersioner) -> None:
-        """Test remote kwargs are empty without authentication."""
-        assert versioner._get_remote_kwargs() == {}
 
-    def test_get_remote_kwargs_with_user_pass(self, mock_auth: MagicMock) -> None:
-        """Test remote kwargs from username/password authentication."""
-        versioner = DulwichVersioner(auth=mock_auth)
-        assert versioner._get_remote_kwargs() == {
-            "username": "user",
-            "password": "pass",
-        }
-        mock_auth.remote_kwargs.assert_called_once_with()
+def test_hasnonignoredfile_valid_unreadable_directory_is_reported(mock_ignore_manager, tmp_path: Path) -> None:
+    assert compare("eq", _has_non_ignored_file(str(tmp_path / "missing"), "missing", mock_ignore_manager), True)
 
-    def test_get_remote_kwargs_with_keypair(self) -> None:
-        """Test remote kwargs from SSH key authentication."""
-        mock_auth = MagicMock(spec=GitAuthProtocol)
-        mock_auth.remote_kwargs.return_value = {
-            "username": "git",
-            "key_filename": "/priv",
-        }
-        versioner = DulwichVersioner(auth=mock_auth)
-        assert versioner._get_remote_kwargs() == {
-            "username": "git",
-            "key_filename": "/priv",
-        }
 
-    def test_get_repository_with_nonexistent_path(self, versioner: DulwichVersioner) -> None:
-        """Test _get_repository raises VersionerError for nonexistent path."""
-        with pytest.raises(VersionerError, match="Repository path does not exist"):
-            versioner._get_repository("/nonexistent/path")
+# --- _is_untracked_directory ---
 
-    def test_get_repository_with_not_git_repository(self, versioner: DulwichVersioner) -> None:
-        """Test _get_repository handles NotGitRepository."""
-        with (
-            patch("pathlib.Path.exists", return_value=True),
-            patch(
-                "git.versioner.dulwich_versioner.Repo",
-                side_effect=NotGitRepository("not a repo"),
+
+@pytest.mark.parametrize(
+    "index, files, ignored, expected",
+    [
+        pytest.param([b"d"], ["f.txt"], [], False, id="tracked-entry"),
+        pytest.param([], ["f.txt"], [], True, id="holds-a-file"),
+        pytest.param([], ["f.txt"], ["d/"], False, id="directory-ignored"),
+        pytest.param([], ["f.log"], ["d/f.log"], False, id="only-ignored-files"),
+    ],
+)
+def test_isuntrackeddirectory_valid_tells_untracked_directories(
+    mock_ignore_manager, tmp_path: Path, index: list[bytes], files: list[str], ignored: list[str], expected: bool
+) -> None:
+    _write(tmp_path / "d", *files)
+    mock_ignore_manager.is_ignored.side_effect = lambda rel: rel in ignored
+    assert compare("eq", _is_untracked_directory(str(tmp_path / "d"), "d", index, mock_ignore_manager), expected)
+
+
+# --- _untracked_paths ---
+
+
+def test_untrackedpaths_valid_lists_files_then_directories(
+    mocker: MockerFixture, mock_repo, mock_ignore_manager, tmp_path: Path
+) -> None:
+    _write(
+        tmp_path,
+        "tracked/a.txt",
+        "tracked/new.txt",
+        "tracked/skip.log",
+        "newdir/x.txt",
+        "nested/inner/.git/HEAD",
+        "nested/inner/file.txt",
+        "pruned/p.txt",
+        "top.txt",
+        ".git/config",
+    )
+    mock_repo.path = f"{tmp_path}/"
+    mock_repo.open_index.return_value = [b"tracked/a.txt", b"top.txt"]
+    mock_ignore_manager.is_ignored.side_effect = lambda rel: rel == "tracked/skip.log"
+    mock_ignore_manager.may_prune_directory.side_effect = lambda rel: rel == "pruned/"
+    mocker.patch(f"{MODULE}.IgnoreFilterManager.from_repo", return_value=mock_ignore_manager)
+
+    result = _untracked_paths(mock_repo)
+
+    assert compare("eq", sorted(result), ["nested/", "newdir/", "tracked/new.txt"])
+
+
+# --- construction ---
+
+
+def test_dulwichversioner_valid_is_a_versioner_base() -> None:
+    assert compare("eq", issubclass(DulwichVersioner, VersionerBase), True)
+
+
+def test_getauth_valid_returns_given_auth(mock_auth) -> None:
+    assert compare("is", DulwichVersioner(auth=mock_auth)._get_auth(), mock_auth)
+
+
+def test_getauth_valid_defaults_to_none(versioner: DulwichVersioner) -> None:
+    assert compare("is", versioner._get_auth(), None)
+
+
+def test_getremotekwargs_valid_without_auth_is_empty(versioner: DulwichVersioner) -> None:
+    assert compare("eq", versioner._get_remote_kwargs(), {})
+
+
+def test_getremotekwargs_valid_uses_auth(mock_auth) -> None:
+    assert compare("eq", DulwichVersioner(auth=mock_auth)._get_remote_kwargs(), {"username": "user", "password": "pass"})
+
+
+def test_dulwichremotekwargs_valid_returns_auth_kwargs(mock_auth) -> None:
+    assert compare("eq", DulwichVersioner(auth=mock_auth)._dulwich_remote_kwargs(), {"username": "user", "password": "pass"})
+
+
+@pytest.mark.parametrize("render", [str, repr])
+def test_dulwichversioner_valid_text_forms_name_the_class(versioner: DulwichVersioner, render) -> None:
+    assert compare("in", "DulwichVersioner", render(versioner))
+
+
+# --- _get_repository / _open_repository ---
+
+
+def test_getrepository_invalid_missing_path_raises(versioner: DulwichVersioner, tmp_path: Path) -> None:
+    with pytest.raises(NoSuchRepositoryPathError):
+        versioner._get_repository(tmp_path / "missing")
+
+
+def test_getrepository_invalid_not_a_repository_raises(
+    mocker: MockerFixture, versioner: DulwichVersioner, tmp_path: Path
+) -> None:
+    mocker.patch(f"{MODULE}.Repo", autospec=True, side_effect=NotGitRepository("nope"))
+    with pytest.raises(NotAGitRepositoryError):
+        versioner._get_repository(tmp_path)
+
+
+def test_getrepository_valid_returns_opened_repository(
+    mocker: MockerFixture, versioner: DulwichVersioner, mock_repo, tmp_path: Path
+) -> None:
+    mocker.patch(f"{MODULE}.Repo", autospec=True, return_value=mock_repo)
+    assert compare("is", versioner._get_repository(tmp_path), mock_repo)
+
+
+def test_openrepository_valid_yields_the_repository(versioner: DulwichVersioner, stub_repository, mock_repo) -> None:
+    with versioner._open_repository("/r") as repo:
+        assert_same = repo
+    assert compare("is", assert_same, mock_repo)
+
+
+def test_openrepository_valid_closes_repository(versioner: DulwichVersioner, stub_repository, mock_repo) -> None:
+    with versioner._open_repository("/r"):
+        pass
+    mock_repo.close.assert_called_once_with()
+
+
+def test_openrepository_invalid_closes_repository_on_error(
+    versioner: DulwichVersioner, stub_repository, mock_repo
+) -> None:
+    with suppress(RuntimeError), versioner._open_repository("/r"):
+        raise RuntimeError("boom")
+    mock_repo.close.assert_called_once_with()
+
+
+# --- status helpers ---
+
+
+def test_gitstatus_valid_replaces_untracked_with_fast_scan(
+    mocker: MockerFixture, versioner: DulwichVersioner, mock_porcelain, mock_repo
+) -> None:
+    mock_porcelain.status.return_value = GitStatus(staged=CLEAN_STAGED, unstaged=[], untracked=["slow"])
+    mocker.patch(f"{MODULE}._untracked_paths", autospec=True, return_value=["fast"])
+    assert compare("eq", versioner._git_status(mock_repo).untracked, ["fast"])
+
+
+@pytest.mark.parametrize(
+    "staged, unstaged, untracked, expected",
+    [
+        pytest.param(CLEAN_STAGED, [], [], False, id="clean"),
+        pytest.param({"add": [b"a"], "delete": [], "modify": []}, [], [], True, id="staged"),
+        pytest.param(CLEAN_STAGED, [b"u"], [], True, id="unstaged"),
+        pytest.param(CLEAN_STAGED, [], ["x"], True, id="untracked"),
+    ],
+)
+def test_hasworkingtreechanges_valid_reports_any_change(
+    mocker: MockerFixture, mock_repo, staged: dict, unstaged: list, untracked: list, expected: bool
+) -> None:
+    mocker.patch.object(
+        DulwichVersioner, "_git_status", return_value=GitStatus(staged=staged, unstaged=unstaged, untracked=untracked)
+    )
+    assert compare("eq", DulwichVersioner._has_working_tree_changes(mock_repo), expected)
+
+
+@pytest.mark.parametrize(
+    "changes, expected",
+    [({"add": [], "delete": [], "modify": []}, False), ({"add": [b"a"], "delete": [], "modify": []}, True)],
+)
+def test_hasstagedchanges_valid_reports_index_differences(
+    mock_porcelain, mock_repo, changes: dict, expected: bool
+) -> None:
+    mock_porcelain.get_tree_changes.return_value = changes
+    assert compare("eq", DulwichVersioner._has_staged_changes(mock_repo), expected)
+
+
+# --- _get_current_branch_name ---
+
+
+@pytest.mark.parametrize(
+    "chain, expected",
+    [
+        ([b"HEAD", b"refs/heads/main"], "main"),
+        ([b"HEAD", b"refs/heads/feature/x"], "feature/x"),
+    ],
+)
+def test_getcurrentbranchname_valid_returns_branch(
+    versioner: DulwichVersioner, mock_repo, chain: list[bytes], expected: str
+) -> None:
+    mock_repo.refs.follow.return_value = (chain, b"sha")
+    assert compare("eq", versioner._get_current_branch_name(mock_repo), expected)
+
+
+@pytest.mark.parametrize("chain", [[b"HEAD"], []], ids=["detached", "empty-chain"])
+def test_getcurrentbranchname_invalid_detached_head_raises(
+    versioner: DulwichVersioner, mock_repo, chain: list[bytes]
+) -> None:
+    mock_repo.refs.follow.return_value = (chain, b"sha")
+    with pytest.raises(DetachedHeadError):
+        versioner._get_current_branch_name(mock_repo)
+
+
+# --- _decode_paths ---
+
+
+@pytest.mark.parametrize(
+    "paths, expected",
+    [([b"a", "b"], ["a", "b"]), (None, []), ([], [])],
+)
+def test_decodepaths_valid_returns_strings(paths: object, expected: list[str]) -> None:
+    assert compare("eq", DulwichVersioner._decode_paths(paths), expected)
+
+
+# --- head_commit_id / current_branch / describe_head ---
+
+
+def test_headcommitid_valid_returns_hex(versioner: DulwichVersioner, stub_repository, mock_repo) -> None:
+    mock_repo.head.return_value = b"abc123"
+    assert compare("eq", versioner.head_commit_id("/r"), "abc123")
+
+
+def test_headcommitid_invalid_without_commit_raises(versioner: DulwichVersioner, stub_repository, mock_repo) -> None:
+    mock_repo.head.side_effect = KeyError(b"HEAD")
+    with pytest.raises(VersionerError, match="no HEAD commit"):
+        versioner.head_commit_id("/r")
+
+
+def test_currentbranch_valid_returns_branch_name(versioner: DulwichVersioner, stub_repository, mock_repo) -> None:
+    mock_repo.refs.follow.return_value = ([b"HEAD", b"refs/heads/dev"], b"sha")
+    assert compare("eq", versioner.current_branch("/r"), "dev")
+
+
+def test_describehead_valid_returns_branch_name(versioner: DulwichVersioner, stub_repository, mock_repo) -> None:
+    mock_repo.refs.follow.return_value = ([b"HEAD", b"refs/heads/dev"], b"sha")
+    assert compare("eq", versioner.describe_head("/r"), "dev")
+
+
+def test_describehead_valid_detached_returns_tag(
+    versioner: DulwichVersioner, stub_repository, mock_repo, mock_porcelain
+) -> None:
+    mock_repo.refs.follow.return_value = ([b"HEAD"], b"sha")
+    mock_repo.head.return_value = b"1234567890"
+    mock_porcelain.tag_list.return_value = [b"v1"]
+    mock_repo.refs.__getitem__.return_value = b"1234567890"
+    mock_repo.__getitem__.return_value = object()
+    assert compare("eq", versioner.describe_head("/r"), "v1")
+
+
+def test_describehead_valid_detached_without_tag_returns_short_sha(
+    versioner: DulwichVersioner, stub_repository, mock_repo, mock_porcelain
+) -> None:
+    mock_repo.refs.follow.return_value = ([b"HEAD"], b"sha")
+    mock_repo.head.return_value = b"1234567890"
+    mock_porcelain.tag_list.return_value = []
+    assert compare("eq", versioner.describe_head("/r"), "1234567")
+
+
+def test_describehead_invalid_unborn_head_raises(versioner: DulwichVersioner, stub_repository, mock_repo) -> None:
+    mock_repo.refs.follow.return_value = ([b"HEAD"], None)
+    mock_repo.head.side_effect = KeyError(b"HEAD")
+    with pytest.raises(VersionerError, match="no commit yet"):
+        versioner.describe_head("/r")
+
+
+@pytest.mark.parametrize(
+    "tags, target, annotated, expected",
+    [
+        pytest.param([b"v1"], b"sha", False, "v1", id="lightweight"),
+        pytest.param([b"v1"], b"tagobj", True, "v1", id="annotated"),
+        pytest.param([b"v1"], b"other", False, None, id="no-match"),
+        pytest.param([], b"sha", False, None, id="no-tags"),
+    ],
+)
+def test_tagpointingat_valid_resolves_tag_to_commit(
+    mocker: MockerFixture, mock_porcelain, mock_repo, tags: list, target: bytes, annotated: bool, expected: str | None
+) -> None:
+    tag = mocker.create_autospec(Tag, instance=True)
+    tag.object = (None, b"sha")
+    mock_porcelain.tag_list.return_value = tags
+    mock_repo.refs.__getitem__.return_value = target
+    mock_repo.__getitem__.return_value = tag if annotated else object()
+    assert compare("eq", DulwichVersioner._tag_pointing_at(mock_repo, b"sha"), expected)
+
+
+# --- read_file ---
+
+
+def test_readfile_valid_returns_blob_content(
+    mocker: MockerFixture, versioner: DulwichVersioner, stub_repository, mock_repo
+) -> None:
+    blob = mocker.create_autospec(Blob, instance=True)
+    blob.data = b"data"
+    mock_repo.__getitem__.return_value = blob
+    mocker.patch(f"{MODULE}.parse_commit", autospec=True)
+    mocker.patch(f"{MODULE}.tree_lookup_path", autospec=True, return_value=(0, b"blob"))
+    assert compare("eq", versioner.read_file("/r", "a.txt"), b"data")
+
+
+def test_readfile_valid_unknown_path_returns_none(
+    mocker: MockerFixture, versioner: DulwichVersioner, stub_repository
+) -> None:
+    mocker.patch(f"{MODULE}.parse_commit", autospec=True)
+    mocker.patch(f"{MODULE}.tree_lookup_path", autospec=True, side_effect=KeyError(b"a.txt"))
+    assert compare("is", versioner.read_file("/r", "a.txt"), None)
+
+
+@pytest.mark.parametrize("error", [KeyError("rev"), ValueError("rev")])
+def test_readfile_invalid_unknown_revision_raises(
+    mocker: MockerFixture, versioner: DulwichVersioner, stub_repository, error: Exception
+) -> None:
+    mocker.patch(f"{MODULE}.parse_commit", autospec=True, side_effect=error)
+    with pytest.raises(VersionerError, match="Unknown revision"):
+        versioner.read_file("/r", "a.txt", "nope")
+
+
+# --- remote_url ---
+
+
+def test_remoteurl_valid_returns_configured_url(
+    mocker: MockerFixture, versioner: DulwichVersioner, stub_repository, mock_repo
+) -> None:
+    mock_repo.get_config.return_value.get.return_value = b"git@host:repo.git"
+    assert compare("eq", versioner.remote_url("/r"), "git@host:repo.git")
+
+
+def test_remoteurl_invalid_unknown_remote_raises(versioner: DulwichVersioner, stub_repository, mock_repo) -> None:
+    mock_repo.get_config.return_value.get.side_effect = KeyError("url")
+    with pytest.raises(RemoteNotFoundError):
+        versioner.remote_url("/r", "nope")
+
+
+# --- status ---
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        pytest.param(
+            GitStatus(
+                staged={"add": [b"a"], "delete": [b"d"], "modify": [b"m"]}, unstaged=[b"u"], untracked=["t"]
             ),
-        ):
-            with pytest.raises(VersionerError, match="Failed to open repository"):
-                versioner._get_repository("/test/path")
-
-    def test_clone_success(self, versioner: DulwichVersioner) -> None:
-        """Test successful clone operation."""
-        with patch("git.versioner.dulwich_versioner.porcelain.clone") as mock_clone:
-            mock_clone.return_value = "fake-repo"
-            result = versioner.clone("https://github.com/test/repo.git", "/tmp/test")
-            mock_clone.assert_called_once_with(
-                "https://github.com/test/repo.git",
-                "/tmp/test",
-                errstream=ANY,
-            )
-            assert result == "fake-repo"
-
-    def test_clone_with_branch_and_depth(self, versioner: DulwichVersioner) -> None:
-        """Test shallow clone of a specific branch."""
-        with patch("git.versioner.dulwich_versioner.porcelain.clone") as mock_clone:
-            versioner.clone(
-                "https://github.com/test/repo.git",
-                "/tmp/test",
-                branch="main",
-                depth=1,
-            )
-            mock_clone.assert_called_once_with(
-                "https://github.com/test/repo.git",
-                "/tmp/test",
-                branch="main",
-                depth=1,
-                errstream=ANY,
-            )
-
-    def test_list_remote_branches(self, versioner: DulwichVersioner) -> None:
-        """Test listing remote branch names."""
-        with patch(
-            "git.versioner.dulwich_versioner.porcelain.ls_remote",
-            return_value=LsRemoteResult(
-                refs={
-                    b"refs/heads/main": b"sha1",
-                    b"refs/heads/master": b"sha2",
-                    b"refs/tags/v1": b"sha3",
-                },
-                symrefs={},
+            RepoStatus(
+                staged_added=["a"], staged_deleted=["d"], staged_modified=["m"], unstaged=["u"], untracked=["t"]
             ),
-        ):
-            assert versioner.list_remote_branches(
-                "https://github.com/test/repo.git"
-            ) == ["main", "master"]
-
-    def test_clone_with_auth(self, mock_auth: MagicMock) -> None:
-        """Test clone passes authentication kwargs."""
-        versioner = DulwichVersioner(auth=mock_auth)
-        with patch("git.versioner.dulwich_versioner.porcelain.clone") as mock_clone:
-            versioner.clone("https://github.com/test/repo.git", "/tmp/test")
-            mock_clone.assert_called_once_with(
-                "https://github.com/test/repo.git",
-                "/tmp/test",
-                username="user",
-                password="pass",
-                errstream=ANY,
-            )
-
-    @patch.dict("os.environ", {"SSH_AUTH_SOCK": "/tmp/ssh-agent"}, clear=True)
-    def test_clone_with_ssh_agent_auth_passes_remote_kwargs(self) -> None:
-        """Test SSH agent authentication clones purely through Dulwich porcelain."""
-        from auth.ssh.factory import add_ssh_auth
-
-        auth = add_ssh_auth("ssh", username="git", use_agent=True)
-        versioner = DulwichVersioner(auth=auth)
-        with patch("git.versioner.dulwich_versioner.porcelain.clone") as mock_clone:
-            versioner.clone(
-                "git@github.com:test/repo.git",
-                "/tmp/test",
-                branch="main",
-                depth=1,
-            )
-            mock_clone.assert_called_once_with(
-                "git@github.com:test/repo.git",
-                "/tmp/test",
-                username="git",
-                ssh_command=auth.remote_kwargs()["ssh_command"],
-                branch="main",
-                depth=1,
-                errstream=ANY,
-            )
-
-    @patch.dict("os.environ", {"SSH_AUTH_SOCK": "/tmp/ssh-agent"}, clear=True)
-    def test_list_remote_branches_with_ssh_agent_auth_passes_remote_kwargs(
-        self,
-    ) -> None:
-        """Test SSH agent authentication lists branches purely through Dulwich."""
-        from auth.ssh.factory import add_ssh_auth
-
-        auth = add_ssh_auth("ssh", username="git", use_agent=True)
-        versioner = DulwichVersioner(auth=auth)
-        with patch(
-            "git.versioner.dulwich_versioner.porcelain.ls_remote",
-            return_value=LsRemoteResult(
-                refs={b"refs/heads/main": b"sha1"}, symrefs={}
-            ),
-        ) as mock_ls_remote:
-            assert versioner.list_remote_branches(
-                "git@github.com:test/repo.git"
-            ) == ["main"]
-            mock_ls_remote.assert_called_once_with(
-                "git@github.com:test/repo.git",
-                username="git",
-                ssh_command=auth.remote_kwargs()["ssh_command"],
-            )
-
-    def test_clone_failure(self, versioner: DulwichVersioner) -> None:
-        """Test clone wraps Dulwich errors."""
-        with patch(
-            "git.versioner.dulwich_versioner.porcelain.clone",
-            side_effect=DulwichPorcelainError("clone failed"),
-        ):
-            with pytest.raises(VersionerError, match="Failed to clone repository"):
-                versioner.clone("https://github.com/test/repo.git", "/tmp/test")
-
-    def test_add_all_files(self, versioner: DulwichVersioner) -> None:
-        """Test add with all files."""
-        mock_repo = MagicMock()
-        with patch.object(versioner, "_get_repository", return_value=mock_repo):
-            with patch("git.versioner.dulwich_versioner.porcelain.add") as mock_add:
-                versioner.add("/test/path", None)
-                mock_add.assert_called_once_with(mock_repo, paths=".")
-
-    def test_add_specific_files(self, versioner: DulwichVersioner) -> None:
-        """Test add with specific files."""
-        mock_repo = MagicMock()
-        with patch.object(versioner, "_get_repository", return_value=mock_repo):
-            with patch("git.versioner.dulwich_versioner.porcelain.add") as mock_add:
-                versioner.add("/test/path", ["file1.txt", "file2.txt"])
-                mock_add.assert_called_once_with(
-                    mock_repo, paths=["file1.txt", "file2.txt"]
-                )
-
-    def test_commit_skips_when_no_staged_changes(self, versioner: DulwichVersioner) -> None:
-        """Test commit returns early when there are no staged changes."""
-        mock_repo = MagicMock()
-        with patch.object(versioner, "_get_repository", return_value=mock_repo):
-            with patch.object(versioner, "_has_staged_changes", return_value=False):
-                with patch("git.versioner.dulwich_versioner.porcelain.commit") as mock_commit:
-                    versioner.commit("/test/path", "message")
-                    mock_commit.assert_not_called()
-
-    def test_commit_success(self, versioner: DulwichVersioner) -> None:
-        """Test successful commit."""
-        mock_repo = MagicMock()
-        with patch.object(versioner, "_get_repository", return_value=mock_repo):
-            with patch.object(versioner, "_has_staged_changes", return_value=True):
-                with patch("git.versioner.dulwich_versioner.porcelain.commit") as mock_commit:
-                    versioner.commit("/test/path", "test message")
-                    mock_commit.assert_called_once_with(
-                        mock_repo,
-                        message="test message",
-                        author=versioner._author.to_bytes(),
-                        committer=versioner._author.to_bytes(),
-                        no_verify=True,
-                    )
-
-    def test_checkout_local_branch(self, versioner: DulwichVersioner) -> None:
-        """Test checkout of an existing local branch."""
-        mock_repo = MagicMock()
-        mock_repo.get_refs.return_value = {b"refs/heads/main": b"sha"}
-        with patch.object(versioner, "_get_repository", return_value=mock_repo):
-            with patch.object(versioner, "_checkout_local_branch") as mock_checkout:
-                versioner.checkout("/test/path", "main")
-                mock_checkout.assert_called_once_with(mock_repo, "main")
-
-    def test_checkout_prefers_local_branch_when_both_local_and_remote_exist(
-        self, versioner: DulwichVersioner
-    ) -> None:
-        """Test checkout uses the plain local checkout for a repo's default branch.
-
-        After a plain clone, the checked-out default branch has both a local
-        ref (created by the clone) and a remote-tracking ref. Checkout must
-        not try to (re)create the local branch from the remote ref in that
-        case, or Dulwich raises a "branch already exists" error.
-        """
-        mock_repo = MagicMock()
-        mock_repo.get_refs.return_value = {
-            b"refs/heads/master": b"sha",
-            b"refs/remotes/origin/master": b"sha",
-        }
-        with patch.object(versioner, "_get_repository", return_value=mock_repo):
-            with (
-                patch.object(versioner, "_checkout_local_branch") as mock_local,
-                patch.object(versioner, "_checkout_remote_branch") as mock_remote,
-            ):
-                versioner.checkout("/test/path", "master")
-                mock_local.assert_called_once_with(mock_repo, "master")
-                mock_remote.assert_not_called()
-
-    def test_checkout_remote_branch(self, versioner: DulwichVersioner) -> None:
-        """Test checkout of a remote branch."""
-        mock_repo = MagicMock()
-        mock_repo.get_refs.return_value = {b"refs/remotes/origin/main": b"sha"}
-        with patch.object(versioner, "_get_repository", return_value=mock_repo):
-            with patch.object(versioner, "_checkout_remote_branch") as mock_checkout:
-                versioner.checkout("/test/path", "main")
-                mock_checkout.assert_called_once_with(mock_repo, "main")
-
-    def test_checkout_branch_not_found(self, versioner: DulwichVersioner) -> None:
-        """Test checkout raises when branch does not exist."""
-        mock_repo = MagicMock()
-        mock_repo.get_refs.return_value = {}
-        with patch.object(versioner, "_get_repository", return_value=mock_repo):
-            with patch.object(versioner, "_get_available_branches", return_value=["dev"]):
-                with pytest.raises(VersionerError, match="Version 'main' not found"):
-                    versioner.checkout("/test/path", "main")
-
-    def test_select_branch_returns_first_match(self, versioner: DulwichVersioner) -> None:
-        """Test select_branch returns the first available branch."""
-        mock_repo = MagicMock()
-        mock_repo.get_refs.return_value = {
-            b"refs/heads/main": b"sha1",
-            b"refs/remotes/origin/develop": b"sha2",
-        }
-        with patch.object(versioner, "_get_repository", return_value=mock_repo):
-            assert versioner.select_branch("/test/path", ["missing", "main"]) == "main"
-
-    def test_select_branch_returns_none(self, versioner: DulwichVersioner) -> None:
-        """Test select_branch returns None when no branch matches."""
-        mock_repo = MagicMock()
-        mock_repo.get_refs.return_value = {}
-        with patch.object(versioner, "_get_repository", return_value=mock_repo):
-            assert versioner.select_branch("/test/path", ["main", "master"]) is None
-
-    def test_select_branch_empty_list(self, versioner: DulwichVersioner) -> None:
-        """Test select_branch with empty branch list."""
-        assert versioner.select_branch("/test/path", []) is None
-
-    def test_stash_returns_false_when_clean(self, versioner: DulwichVersioner) -> None:
-        """Test stash returns False when there are no changes."""
-        mock_repo = MagicMock()
-        with patch.object(versioner, "_get_repository", return_value=mock_repo):
-            with patch.object(versioner, "_has_working_tree_changes", return_value=False):
-                assert versioner.stash("/test/path") is False
-
-    def test_stash_success(self, versioner: DulwichVersioner) -> None:
-        """Test stash returns True when changes are stashed."""
-        mock_repo = MagicMock()
-        with patch.object(versioner, "_get_repository", return_value=mock_repo):
-            with patch.object(versioner, "_has_working_tree_changes", return_value=True):
-                with patch("git.versioner.dulwich_versioner.porcelain.stash_push"):
-                    assert versioner.stash("/test/path", "message") is True
-
-    def test_remote_exists_true(self, versioner: DulwichVersioner) -> None:
-        """Test remote_exists returns True on success."""
-        with patch("git.versioner.dulwich_versioner.porcelain.ls_remote"):
-            assert versioner.remote_exists("https://example.com/repo.git")
-
-    def test_remote_exists_false(self, versioner: DulwichVersioner) -> None:
-        """Test remote_exists returns False on failure."""
-        with patch(
-            "git.versioner.dulwich_versioner.porcelain.ls_remote",
-            side_effect=DulwichPorcelainError("not found"),
-        ):
-            assert not versioner.remote_exists(
-                "https://example.com/missing.git"
-            )
-
-    def test_str_repr(self, versioner_with_auth: DulwichVersioner) -> None:
-        """Test string representations."""
-        assert "DulwichVersioner" in str(versioner_with_auth)
-        assert "DulwichVersioner" in repr(versioner_with_auth)
-
-    def test_factory_creates_dulwich_versioner(self) -> None:
-        """Test factory can create DulwichVersioner by name."""
-        from git.versioner.factory import add_versioner
-
-        versioner = add_versioner("dulwich")
-        assert isinstance(versioner, DulwichVersioner)
-
-
-@pytest.mark.parametrize(
-    "params, expected",
-    [
-        ({"branch_ref": b"refs/heads/main"}, "main"),
-        ({"branch_ref": b"refs/heads/feature/x"}, "feature/x"),
+            id="all-kinds",
+        ),
+        pytest.param(GitStatus(staged=None, unstaged=None, untracked=None), RepoStatus(), id="empty"),
     ],
 )
-def test_get_current_branch_name_valid_returns_branch(
-    bare_versioner: DulwichVersioner,
-    params: dict,
-    expected: str,
+def test_status_valid_decodes_every_kind(
+    mocker: MockerFixture, versioner: DulwichVersioner, stub_repository, raw: GitStatus, expected: RepoStatus
 ) -> None:
-    mock_repo = MagicMock()
-    # Repo.refs.follow returns (chain_of_refnames, sha), not (sha, refname).
-    mock_repo.refs.follow.return_value = (
-        [b"HEAD", params["branch_ref"]],
-        b"0" * 40,
-    )
-    assert compare(
-        "eq",
-        bare_versioner._get_current_branch_name(mock_repo),
-        expected,
-    )
+    mocker.patch.object(DulwichVersioner, "_git_status", return_value=raw)
+    assert compare("eq", versioner.status("/r"), expected)
 
 
-@pytest.mark.parametrize(
-    "params, expected",
-    [
-        ({"chain": []}, DetachedHeadError),
-        ({"chain": [b"HEAD"]}, DetachedHeadError),
-        ({"chain": [b"HEAD", b"refs/remotes/origin/main"]}, DetachedHeadError),
-    ],
-)
-def test_get_current_branch_name_invalid_raises(
-    bare_versioner: DulwichVersioner,
-    params: dict,
-    expected: type[BaseException],
+@pytest.mark.parametrize("error", DULWICH_ERRORS)
+def test_status_invalid_wraps_dulwich_error(
+    mocker: MockerFixture, versioner: DulwichVersioner, stub_repository, error: Exception
 ) -> None:
-    mock_repo = MagicMock()
-    mock_repo.refs.follow.return_value = (params["chain"], b"0" * 40)
-    with pytest.raises(expected, match="No current branch found"):
-        bare_versioner._get_current_branch_name(mock_repo)
+    mocker.patch.object(DulwichVersioner, "_git_status", side_effect=error)
+    with pytest.raises(VersionerError, match="Failed to read repository status"):
+        versioner.status("/r")
 
 
-def test_add_invalid_wraps_dulwich_error(bare_versioner: DulwichVersioner) -> None:
-    with (
-        patch.object(
-            bare_versioner,
-            "_get_repository",
-            side_effect=NotGitRepository("not a repo"),
-        ),
-        pytest.raises(VersionerError, match="Failed to add files"),
-    ):
-        bare_versioner.add("/test/path", ["file.txt"])
+# --- is_bare / working_dir ---
 
 
-def test_fetch_valid_fetches_origin(bare_versioner: DulwichVersioner) -> None:
-    mock_repo = MagicMock()
-    with (
-        patch.object(bare_versioner, "_get_repository", return_value=mock_repo),
-        patch("git.versioner.dulwich_versioner.porcelain.fetch") as mock_fetch,
-    ):
-        bare_versioner.fetch("/test/path")
-    # Thin packs break on partial clones (UnresolvedDeltas): the fetch must refuse them.
-    mock_fetch.assert_called_once_with(mock_repo, b"origin", errstream=ANY, thin_packs=False)
+@pytest.mark.parametrize("bare", [True, False])
+def test_isbare_valid_reports_repository_kind(versioner: DulwichVersioner, stub_repository, mock_repo, bare: bool) -> None:
+    mock_repo.bare = bare
+    assert compare("eq", versioner.is_bare("/r"), bare)
 
 
-@pytest.mark.parametrize(
-    "params, expected",
-    [
-        ({"error": KeyError("origin")}, VersionerError),
-        ({"error": GitProtocolError("network")}, VersionerError),
-        ({"error": RuntimeError("unexpected")}, VersionerError),
-    ],
-)
-def test_fetch_invalid_raises(
-    bare_versioner: DulwichVersioner,
-    params: dict,
-    expected: type[BaseException],
+def test_workingdir_valid_returns_resolved_path(
+    versioner: DulwichVersioner, stub_repository, mock_repo, tmp_path: Path
 ) -> None:
-    mock_repo = MagicMock()
-    with (
-        patch.object(bare_versioner, "_get_repository", return_value=mock_repo),
-        patch(
-            "git.versioner.dulwich_versioner.porcelain.fetch",
-            side_effect=params["error"],
-        ),
-        pytest.raises(expected),
-    ):
-        bare_versioner.fetch("/test/path")
+    mock_repo.path = str(tmp_path)
+    assert compare("eq", versioner.working_dir("/r"), str(tmp_path.resolve()))
 
 
-def test_pull_valid_merges_remote_branch(bare_versioner: DulwichVersioner) -> None:
-    mock_repo = MagicMock()
-    mock_repo.get_refs.return_value = {b"refs/remotes/origin/main": b"sha1"}
-    mock_repo.head.return_value = b"a" * 40
-    with (
-        patch.object(bare_versioner, "_get_repository", return_value=mock_repo),
-        patch.object(bare_versioner, "_get_current_branch_name", return_value="main"),
-        patch("git.versioner.dulwich_versioner.porcelain.fetch"),
-        patch(
-            "git.versioner.dulwich_versioner.porcelain.merge",
-            return_value=(b"b" * 40, []),
-        ) as mock_merge,
-    ):
-        result = bare_versioner.pull("/test/path", "main")
-    mock_merge.assert_called_once_with(mock_repo, "origin/main")
-    compare("eq", result.has_changes, False)
-    compare("eq", result.new_commit_id, "a" * 40)
+def test_workingdir_invalid_bare_repository_raises(versioner: DulwichVersioner, stub_repository, mock_repo) -> None:
+    mock_repo.bare = True
+    with pytest.raises(VersionerError, match="no working tree"):
+        versioner.working_dir("/r")
 
 
-def test_pull_invalid_raises_on_merge_conflicts(
-    bare_versioner: DulwichVersioner,
+# --- branches ---
+
+
+def test_listlocalbranches_valid_returns_sorted_unique_names(
+    versioner: DulwichVersioner, stub_repository, mock_repo
 ) -> None:
-    mock_repo = MagicMock()
-    mock_repo.get_refs.return_value = {b"refs/remotes/origin/main": b"sha1"}
-    mock_repo.head.return_value = b"a" * 40
-    with (
-        patch.object(bare_versioner, "_get_repository", return_value=mock_repo),
-        patch.object(bare_versioner, "_get_current_branch_name", return_value="main"),
-        patch("git.versioner.dulwich_versioner.porcelain.fetch"),
-        patch(
-            "git.versioner.dulwich_versioner.porcelain.merge",
-            return_value=(None, [b"conf/kbot.conf", b"README.md"]),
-        ),
-        pytest.raises(MergeConflictError, match="2 conflicted") as excinfo,
-    ):
-        bare_versioner.pull("/test/path", "main")
-    compare("eq", excinfo.value.conflicts, ["conf/kbot.conf", "README.md"])
-
-
-def test_pull_invalid_raises_when_remote_branch_missing(
-    bare_versioner: DulwichVersioner,
-) -> None:
-    mock_repo = MagicMock()
-    mock_repo.get_refs.return_value = {}
-    with (
-        patch.object(bare_versioner, "_get_repository", return_value=mock_repo),
-        patch("git.versioner.dulwich_versioner.porcelain.fetch"),
-        pytest.raises(VersionerError, match="Remote branch"),
-    ):
-        bare_versioner.pull("/test/path", "main")
-
-
-def test_pull_invalid_raises_when_origin_missing(
-    bare_versioner: DulwichVersioner,
-) -> None:
-    mock_repo = MagicMock()
-    mock_repo.get_refs.return_value = {b"refs/remotes/origin/main": b"sha1"}
-    with (
-        patch.object(bare_versioner, "_get_repository", return_value=mock_repo),
-        patch(
-            "git.versioner.dulwich_versioner.porcelain.fetch",
-            side_effect=KeyError("origin"),
-        ),
-        pytest.raises(VersionerError, match="No 'origin' remote found"),
-    ):
-        bare_versioner.pull("/test/path", "main")
-
-
-@pytest.mark.parametrize(
-    "params, expected",
-    [
-        ({"error": GitProtocolError("network")}, VersionerError),
-        ({"error": RuntimeError("unexpected")}, VersionerError),
-    ],
-)
-def test_pull_invalid_raises_on_fetch_or_merge_failure(
-    bare_versioner: DulwichVersioner,
-    params: dict,
-    expected: type[BaseException],
-) -> None:
-    mock_repo = MagicMock()
-    mock_repo.get_refs.return_value = {b"refs/remotes/origin/main": b"sha1"}
-    with (
-        patch.object(bare_versioner, "_get_repository", return_value=mock_repo),
-        patch(
-            "git.versioner.dulwich_versioner.porcelain.fetch",
-            side_effect=params["error"],
-        ),
-        pytest.raises(expected, match="Failed to pull"),
-    ):
-        bare_versioner.pull("/test/path", "main")
-
-
-def test_commit_invalid_wraps_dulwich_error(bare_versioner: DulwichVersioner) -> None:
-    mock_repo = MagicMock()
-    with (
-        patch.object(bare_versioner, "_get_repository", return_value=mock_repo),
-        patch.object(bare_versioner, "_has_staged_changes", return_value=True),
-        patch(
-            "git.versioner.dulwich_versioner.porcelain.commit",
-            side_effect=DulwichPorcelainError("commit failed"),
-        ),
-        pytest.raises(VersionerError, match="Failed to commit changes"),
-    ):
-        bare_versioner.commit("/test/path", "message")
-
-
-def test_push_valid_pushes_current_branch(bare_versioner: DulwichVersioner) -> None:
-    mock_repo = MagicMock()
-    with (
-        patch.object(bare_versioner, "_get_repository", return_value=mock_repo),
-        patch.object(bare_versioner, "_get_current_branch_name", return_value="main"),
-        patch("git.versioner.dulwich_versioner.porcelain.push") as mock_push,
-    ):
-        bare_versioner.push("/test/path", "main")
-    mock_push.assert_called_once_with(
-        mock_repo,
-        b"origin",
-        refspecs=["refs/heads/main:refs/heads/main"],
-        errstream=ANY,
-    )
-
-
-def test_push_invalid_raises_when_no_current_branch(
-    bare_versioner: DulwichVersioner,
-) -> None:
-    mock_repo = MagicMock()
-    with (
-        patch.object(bare_versioner, "_get_repository", return_value=mock_repo),
-        patch.object(
-            bare_versioner,
-            "_get_current_branch_name",
-            side_effect=VersionerError("No current branch found"),
-        ),
-        pytest.raises(VersionerError, match="No current branch found"),
-    ):
-        bare_versioner.push("/test/path", "main")
-
-
-@pytest.mark.parametrize(
-    "params, expected",
-    [
-        ({"error": DulwichPorcelainError("push failed")}, VersionerError),
-        ({"error": RuntimeError("unexpected")}, VersionerError),
-    ],
-)
-def test_push_invalid_raises(
-    bare_versioner: DulwichVersioner,
-    params: dict,
-    expected: type[BaseException],
-) -> None:
-    mock_repo = MagicMock()
-    with (
-        patch.object(bare_versioner, "_get_repository", return_value=mock_repo),
-        patch.object(bare_versioner, "_get_current_branch_name", return_value="main"),
-        patch(
-            "git.versioner.dulwich_versioner.porcelain.push",
-            side_effect=params["error"],
-        ),
-        pytest.raises(expected, match="Failed to push"),
-    ):
-        bare_versioner.push("/test/path", "main")
-
-
-def test_push_branches_valid_pushes_multiple(bare_versioner: DulwichVersioner) -> None:
-    mock_repo = MagicMock()
-    with (
-        patch.object(bare_versioner, "_get_repository", return_value=mock_repo),
-        patch("git.versioner.dulwich_versioner.porcelain.push") as mock_push,
-    ):
-        bare_versioner.push_branches("/test/path", ["main", "dev"])
-    mock_push.assert_called_once_with(
-        mock_repo,
-        b"origin",
-        refspecs=[
-            "refs/heads/main:refs/heads/main",
-            "refs/heads/dev:refs/heads/dev",
-        ],
-        errstream=ANY,
-    )
-
-
-def test_push_branches_valid_empty_list_is_noop(
-    bare_versioner: DulwichVersioner,
-) -> None:
-    with patch("git.versioner.dulwich_versioner.porcelain.push") as mock_push:
-        bare_versioner.push_branches("/test/path", [])
-    mock_push.assert_not_called()
-
-
-def test_push_branches_invalid_reraises_versioner_error(
-    bare_versioner: DulwichVersioner,
-) -> None:
-    with (
-        patch.object(
-            bare_versioner,
-            "_get_repository",
-            side_effect=VersionerError("repository missing"),
-        ),
-        pytest.raises(VersionerError, match="repository missing"),
-    ):
-        bare_versioner.push_branches("/test/path", ["main"])
-
-
-@pytest.mark.parametrize(
-    "params, expected",
-    [
-        ({"error": DulwichPorcelainError("push failed")}, VersionerError),
-        ({"error": RuntimeError("unexpected")}, VersionerError),
-    ],
-)
-def test_push_branches_invalid_raises(
-    bare_versioner: DulwichVersioner,
-    params: dict,
-    expected: type[BaseException],
-) -> None:
-    mock_repo = MagicMock()
-    with (
-        patch.object(bare_versioner, "_get_repository", return_value=mock_repo),
-        patch(
-            "git.versioner.dulwich_versioner.porcelain.push",
-            side_effect=params["error"],
-        ),
-        pytest.raises(expected, match="Failed to push branches"),
-    ):
-        bare_versioner.push_branches("/test/path", ["main"])
-
-
-def test_clone_valid_removes_existing_target(bare_versioner: DulwichVersioner) -> None:
-    with (
-        patch("git.versioner.dulwich_versioner.shutil.rmtree") as mock_rmtree,
-        patch("git.versioner.dulwich_versioner.porcelain.clone"),
-        patch.object(Path, "exists", side_effect=[True, False]),
-        patch.object(Path, "mkdir"),
-    ):
-        bare_versioner.clone("https://github.com/test/repo.git", "/tmp/test")
-    mock_rmtree.assert_called_once()
-
-
-def test_clone_invalid_target_still_exists(bare_versioner: DulwichVersioner) -> None:
-    with (
-        patch("git.versioner.dulwich_versioner.shutil.rmtree"),
-        patch.object(Path, "exists", return_value=True),
-        patch.object(Path, "mkdir"),
-        pytest.raises(VersionerError, match="Target directory still exists"),
-    ):
-        bare_versioner.clone("https://github.com/test/repo.git", "/tmp/test")
-
-
-def test_clone_invalid_wraps_generic_error(bare_versioner: DulwichVersioner) -> None:
-    with (
-        patch.object(Path, "exists", return_value=False),
-        patch.object(Path, "mkdir", side_effect=OSError("disk full")),
-        pytest.raises(VersionerError, match="Failed to clone repository"),
-    ):
-        bare_versioner.clone("https://github.com/test/repo.git", "/tmp/test")
-
-
-@pytest.mark.parametrize(
-    "params, expected",
-    [
-        ({"error": DulwichPorcelainError("ls-remote failed")}, VersionerError),
-        ({"error": RuntimeError("unexpected")}, VersionerError),
-    ],
-)
-def test_list_remote_branches_invalid_raises(
-    bare_versioner: DulwichVersioner,
-    params: dict,
-    expected: type[BaseException],
-) -> None:
-    with (
-        patch(
-            "git.versioner.dulwich_versioner.porcelain.ls_remote",
-            side_effect=params["error"],
-        ),
-        pytest.raises(expected, match="Failed to list remote branches"),
-    ):
-        bare_versioner.list_remote_branches("https://github.com/test/repo.git")
-
-
-def test_get_available_branches_valid_lists_local_and_remote(
-    bare_versioner: DulwichVersioner,
-) -> None:
-    mock_repo = MagicMock()
     mock_repo.get_refs.return_value = {
-        b"refs/heads/main": b"sha1",
-        b"refs/remotes/origin/develop": b"sha2",
-        b"refs/tags/v1": b"sha3",
+        b"refs/heads/b": b"1",
+        b"refs/heads/a": b"2",
+        b"refs/remotes/origin/c": b"3",
     }
+    assert compare("eq", versioner.list_local_branches("/r"), ["a", "b"])
+
+
+def test_listremotetrackingbranches_valid_skips_remote_head(
+    versioner: DulwichVersioner, stub_repository, mock_repo
+) -> None:
+    mock_repo.get_refs.return_value = {
+        HEAD_REF: b"1",
+        b"refs/remotes/origin/main": b"2",
+        b"refs/remotes/origin/dev": b"3",
+        b"refs/heads/local": b"4",
+    }
+    assert compare("eq", versioner.list_remote_tracking_branches("/r"), ["dev", "main"])
+
+
+@pytest.mark.parametrize(
+    "symrefs, expected",
+    [
+        ({HEAD_REF: b"refs/remotes/origin/main"}, "main"),
+        ({}, None),
+        ({HEAD_REF: b"refs/heads/main"}, None),
+    ],
+    ids=["recorded", "missing", "not-a-remote-branch"],
+)
+def test_defaultremotebranch_valid_reads_recorded_symref(
+    versioner: DulwichVersioner, stub_repository, mock_repo, symrefs: dict, expected: str | None
+) -> None:
+    mock_repo.refs.get_symrefs.return_value = symrefs
+    assert compare("eq", versioner.default_remote_branch("/r"), expected)
+
+
+# --- ahead_behind ---
+
+
+@pytest.mark.parametrize(
+    "refs",
+    [
+        pytest.param({b"refs/heads/main": b"1"}, id="no-remote-tracking"),
+        pytest.param({b"refs/heads/main": b"1", b"refs/remotes/origin/main": b"1"}, id="in-sync"),
+    ],
+)
+def test_aheadbehind_valid_without_difference_returns_zero(
+    versioner: DulwichVersioner, stub_repository, mock_repo, refs: dict
+) -> None:
+    mock_repo.get_refs.return_value = refs
+    assert compare("eq", versioner.ahead_behind("/r", "main"), (0, 0))
+
+
+def test_aheadbehind_valid_counts_both_sides(
+    mocker: MockerFixture, versioner: DulwichVersioner, stub_repository, mock_repo
+) -> None:
+    mock_repo.refs.follow.return_value = ([b"HEAD", b"refs/heads/main"], b"1")
+    mock_repo.get_refs.return_value = {b"refs/heads/main": b"1", b"refs/remotes/origin/main": b"2"}
+    mocker.patch(f"{MODULE}.find_merge_base", autospec=True, return_value=[b"0"])
+    mock_repo.get_walker.side_effect = [[1, 2], [3]]
+    assert compare("eq", versioner.ahead_behind("/r"), (2, 1))
+
+
+def test_aheadbehind_invalid_unknown_branch_raises(versioner: DulwichVersioner, stub_repository, mock_repo) -> None:
+    mock_repo.get_refs.return_value = {}
+    with pytest.raises(BranchNotFoundError):
+        versioner.ahead_behind("/r", "nope")
+
+
+@pytest.mark.parametrize("error", DULWICH_ERRORS)
+def test_aheadbehind_invalid_merge_base_failure_raises(
+    mocker: MockerFixture, versioner: DulwichVersioner, stub_repository, mock_repo, error: Exception
+) -> None:
+    mock_repo.get_refs.return_value = {b"refs/heads/main": b"1", b"refs/remotes/origin/main": b"2"}
+    mocker.patch(f"{MODULE}.find_merge_base", autospec=True, side_effect=error)
+    with pytest.raises(VersionerError, match="Failed to compare"):
+        versioner.ahead_behind("/r", "main")
+
+
+def test_countcommits_valid_counts_walked_commits(mock_repo) -> None:
+    mock_repo.get_walker.return_value = [1, 2, 3]
+    assert compare("eq", DulwichVersioner._count_commits(mock_repo, b"tip", [b"base"]), 3)
+
+
+# --- add / remove ---
+
+
+@pytest.mark.parametrize(
+    "files, expected_paths",
+    [(None, "."), (["a.txt", "b.txt"], ["a.txt", "b.txt"])],
+    ids=["all", "named"],
+)
+def test_add_valid_stages_paths(
+    versioner: DulwichVersioner, stub_repository, mock_repo, mock_porcelain, files: list | None, expected_paths: object
+) -> None:
+    versioner.add("/r", files)
+    mock_porcelain.add.assert_called_once_with(mock_repo, paths=expected_paths)
+
+
+@pytest.mark.parametrize("error", DULWICH_ERRORS)
+def test_add_invalid_wraps_dulwich_error(
+    versioner: DulwichVersioner, stub_repository, mock_porcelain, error: Exception
+) -> None:
+    mock_porcelain.add.side_effect = error
+    with pytest.raises(VersionerError, match="Failed to add files"):
+        versioner.add("/r")
+
+
+def test_remove_valid_removes_paths(
+    versioner: DulwichVersioner, stub_repository, mock_repo, mock_porcelain
+) -> None:
+    versioner.remove("/r", ["a.txt"])
+    mock_porcelain.remove.assert_called_once_with(mock_repo, paths=["a.txt"])
+
+
+def test_remove_valid_empty_list_is_noop(versioner: DulwichVersioner, stub_repository, mock_porcelain) -> None:
+    versioner.remove("/r", [])
+    mock_porcelain.remove.assert_not_called()
+
+
+@pytest.mark.parametrize("error", DULWICH_ERRORS)
+def test_remove_invalid_wraps_dulwich_error(
+    versioner: DulwichVersioner, stub_repository, mock_porcelain, error: Exception
+) -> None:
+    mock_porcelain.remove.side_effect = error
+    with pytest.raises(VersionerError, match="Failed to remove files"):
+        versioner.remove("/r", ["a.txt"])
+
+
+# --- _repo_relative / _split_by_head ---
+
+
+def test_reporelative_valid_makes_absolute_paths_relative(mock_repo, tmp_path: Path) -> None:
+    mock_repo.path = str(tmp_path)
     assert compare(
         "eq",
-        bare_versioner._get_available_branches(mock_repo),
-        ["main", "develop"],
+        DulwichVersioner._repo_relative(mock_repo, ["a.txt", str(tmp_path / "sub" / "b.txt")]),
+        ["a.txt", "sub/b.txt"],
+    )
+
+
+def test_reporelative_invalid_path_outside_repository_raises(mock_repo, tmp_path: Path) -> None:
+    mock_repo.path = str(tmp_path / "repo")
+    with pytest.raises(ValueError, match="not in the subpath"):
+        DulwichVersioner._repo_relative(mock_repo, [str(tmp_path / "outside.txt")])
+
+
+def test_splitbyhead_valid_without_commit_treats_all_as_added(mock_repo) -> None:
+    mock_repo.head.side_effect = KeyError(b"HEAD")
+    assert compare("eq", DulwichVersioner._split_by_head(mock_repo, ["a", "b"]), ([], ["a", "b"]))
+
+
+def test_splitbyhead_valid_separates_held_from_added(mocker: MockerFixture, mock_repo) -> None:
+    mocker.patch(
+        f"{MODULE}.tree_lookup_path",
+        autospec=True,
+        side_effect=lambda _get, _tree, path: (0, b"x") if path == b"a" else (_ for _ in ()).throw(KeyError(path)),
+    )
+    assert compare("eq", DulwichVersioner._split_by_head(mock_repo, ["a", "b"]), (["a"], ["b"]))
+
+
+# --- unstage ---
+
+
+def test_unstage_valid_empty_list_is_noop(versioner: DulwichVersioner, stub_repository, mock_porcelain) -> None:
+    versioner.unstage("/r", [])
+    mock_porcelain.restore.assert_not_called()
+
+
+def test_unstage_valid_restores_paths_held_by_head(
+    mocker: MockerFixture, versioner: DulwichVersioner, stub_repository, mock_repo, mock_porcelain
+) -> None:
+    mocker.patch.object(DulwichVersioner, "_split_by_head", return_value=(["a.txt"], []))
+    versioner.unstage("/r", ["a.txt"])
+    mock_porcelain.restore.assert_called_once_with(mock_repo, paths=["a.txt"], staged=True, worktree=False)
+
+
+def test_unstage_valid_drops_added_paths_from_the_index(
+    mocker: MockerFixture, versioner: DulwichVersioner, stub_repository, mock_porcelain, mock_index
+) -> None:
+    mocker.patch.object(DulwichVersioner, "_split_by_head", return_value=([], ["new.txt"]))
+    versioner.unstage("/r", ["new.txt"])
+    mock_index.__delitem__.assert_called_once_with(b"new.txt")
+
+
+def test_unstage_valid_writes_the_index_after_dropping_paths(
+    mocker: MockerFixture, versioner: DulwichVersioner, stub_repository, mock_porcelain, mock_index
+) -> None:
+    mocker.patch.object(DulwichVersioner, "_split_by_head", return_value=([], ["new.txt"]))
+    versioner.unstage("/r", ["new.txt"])
+    mock_index.write.assert_called_once_with()
+
+
+@pytest.mark.parametrize("error", [*DULWICH_ERRORS, KeyError("x"), ValueError("x")])
+def test_unstage_invalid_wraps_failures(
+    mocker: MockerFixture, versioner: DulwichVersioner, stub_repository, error: Exception
+) -> None:
+    mocker.patch.object(DulwichVersioner, "_split_by_head", side_effect=error)
+    with pytest.raises(VersionerError, match="Failed to unstage files"):
+        versioner.unstage("/r", ["a.txt"])
+
+
+# --- restore_files / reset_hard ---
+
+
+def test_restorefiles_valid_restores_working_tree(
+    versioner: DulwichVersioner, stub_repository, mock_repo, mock_porcelain
+) -> None:
+    versioner.restore_files("/r", ["a.txt"])
+    mock_porcelain.restore.assert_called_once_with(mock_repo, paths=["a.txt"], staged=False, worktree=True)
+
+
+def test_restorefiles_valid_empty_list_is_noop(versioner: DulwichVersioner, stub_repository, mock_porcelain) -> None:
+    versioner.restore_files("/r", [])
+    mock_porcelain.restore.assert_not_called()
+
+
+@pytest.mark.parametrize("error", DULWICH_ERRORS)
+def test_restorefiles_invalid_wraps_dulwich_error(
+    versioner: DulwichVersioner, stub_repository, mock_porcelain, error: Exception
+) -> None:
+    mock_porcelain.restore.side_effect = error
+    with pytest.raises(VersionerError, match="Failed to restore files"):
+        versioner.restore_files("/r", ["a.txt"])
+
+
+def test_resethard_valid_resets_to_treeish(
+    versioner: DulwichVersioner, stub_repository, mock_repo, mock_porcelain
+) -> None:
+    versioner.reset_hard("/r", "v1")
+    mock_porcelain.reset.assert_called_once_with(mock_repo, "hard", "v1")
+
+
+@pytest.mark.parametrize("error", [*DULWICH_ERRORS, KeyError("rev")])
+def test_resethard_invalid_wraps_failures(
+    versioner: DulwichVersioner, stub_repository, mock_porcelain, error: Exception
+) -> None:
+    mock_porcelain.reset.side_effect = error
+    with pytest.raises(VersionerError, match="reset"):
+        versioner.reset_hard("/r")
+
+
+# --- tags ---
+
+
+def test_createtag_valid_lightweight_tag(
+    versioner: DulwichVersioner, stub_repository, mock_repo, mock_porcelain
+) -> None:
+    mock_porcelain.tag_list.return_value = []
+    versioner.create_tag("/r", "v1")
+    mock_porcelain.tag_create.assert_called_once_with(mock_repo, "v1")
+
+
+def test_createtag_valid_annotated_tag(
+    versioner: DulwichVersioner, stub_repository, mock_repo, mock_porcelain
+) -> None:
+    mock_porcelain.tag_list.return_value = []
+    versioner.create_tag("/r", "v1", message="release")
+    mock_porcelain.tag_create.assert_called_once_with(
+        mock_repo, "v1", author=DEFAULT_AUTHOR.to_bytes(), message=b"release", annotated=True
+    )
+
+
+def test_createtag_invalid_duplicate_raises(versioner: DulwichVersioner, stub_repository, mock_porcelain) -> None:
+    mock_porcelain.tag_list.return_value = [b"v1"]
+    with pytest.raises(VersionerError, match="already exists"):
+        versioner.create_tag("/r", "v1")
+
+
+@pytest.mark.parametrize("error", DULWICH_ERRORS)
+def test_createtag_invalid_wraps_dulwich_error(
+    versioner: DulwichVersioner, stub_repository, mock_porcelain, error: Exception
+) -> None:
+    mock_porcelain.tag_list.return_value = []
+    mock_porcelain.tag_create.side_effect = error
+    with pytest.raises(VersionerError, match="Failed to create tag"):
+        versioner.create_tag("/r", "v1")
+
+
+def test_listtags_valid_returns_sorted_names(versioner: DulwichVersioner, stub_repository, mock_porcelain) -> None:
+    mock_porcelain.tag_list.return_value = [b"z", b"a"]
+    assert compare("eq", versioner.list_tags("/r"), ["a", "z"])
+
+
+# --- fetch ---
+
+
+def test_fetchorigin_valid_fetches_without_thin_packs(
+    mock_auth, mock_repo, mock_porcelain, mocker: MockerFixture
+) -> None:
+    DulwichVersioner(auth=mock_auth)._fetch_origin(mock_repo)
+    mock_porcelain.fetch.assert_called_once_with(
+        mock_repo, b"origin", errstream=mocker.ANY, thin_packs=False, username="user", password="pass"
+    )
+
+
+def test_fetchorigin_invalid_missing_origin_raises(
+    versioner: DulwichVersioner, mock_repo, mock_porcelain
+) -> None:
+    mock_porcelain.fetch.side_effect = KeyError(b"origin")
+    with pytest.raises(RemoteNotFoundError):
+        versioner._fetch_origin(mock_repo)
+
+
+def test_fetch_valid_fetches_origin(
+    mocker: MockerFixture, versioner: DulwichVersioner, stub_repository, mock_repo
+) -> None:
+    mock_fetch = mocker.patch.object(DulwichVersioner, "_fetch_origin", autospec=True)
+    versioner.fetch("/r")
+    mock_fetch.assert_called_once_with(versioner, mock_repo)
+
+
+@pytest.mark.parametrize(
+    "error, expected",
+    [
+        pytest.param(GitProtocolError("x"), VersionerError, id="dulwich"),
+        pytest.param(RuntimeError("x"), VersionerError, id="generic"),
+        pytest.param(RemoteNotFoundError("x"), RemoteNotFoundError, id="versioner-error-kept"),
+    ],
+)
+def test_fetch_invalid_raises_versioner_error(
+    mocker: MockerFixture, versioner: DulwichVersioner, stub_repository, error: Exception, expected: type
+) -> None:
+    mocker.patch.object(DulwichVersioner, "_fetch_origin", side_effect=error)
+    with pytest.raises(expected):
+        versioner.fetch("/r")
+
+
+# --- pull ---
+
+
+def test_pull_valid_returns_the_pull_result(
+    mocker: MockerFixture, versioner: DulwichVersioner, stub_repository, pullable
+) -> None:
+    mocker.patch.object(DulwichVersioner, "_build_pull_result", return_value=PullResult(new_commit_id="new"))
+    assert compare("eq", versioner.pull("/r", "main"), PullResult(new_commit_id="new"))
+
+
+def test_pull_valid_merges_the_remote_branch(
+    mocker: MockerFixture, versioner: DulwichVersioner, stub_repository, pullable, mock_porcelain
+) -> None:
+    mocker.patch.object(DulwichVersioner, "_build_pull_result")
+    versioner.pull("/r", "main")
+    mock_porcelain.merge.assert_called_once_with(pullable, "origin/main")
+
+
+def test_pull_invalid_missing_remote_branch_raises(
+    versioner: DulwichVersioner, stub_repository, pullable
+) -> None:
+    pullable.get_refs.return_value = {}
+    with pytest.raises(BranchNotFoundError):
+        versioner.pull("/r", "main")
+
+
+def test_pull_invalid_conflicts_raise(
+    versioner: DulwichVersioner, stub_repository, pullable, mock_porcelain
+) -> None:
+    mock_porcelain.merge.return_value = (None, [b"a.txt"])
+    with pytest.raises(MergeConflictError):
+        versioner.pull("/r", "main")
+
+
+def test_pull_invalid_missing_origin_raises(
+    versioner: DulwichVersioner, stub_repository, pullable, mock_porcelain
+) -> None:
+    mock_porcelain.fetch.side_effect = KeyError(b"origin")
+    with pytest.raises(RemoteNotFoundError):
+        versioner.pull("/r", "main")
+
+
+@pytest.mark.parametrize("error", [*DULWICH_ERRORS, RuntimeError("boom")])
+def test_pull_invalid_wraps_merge_failures(
+    versioner: DulwichVersioner, stub_repository, pullable, mock_porcelain, error: Exception
+) -> None:
+    mock_porcelain.merge.side_effect = error
+    with pytest.raises(VersionerError, match="Failed to pull"):
+        versioner.pull("/r", "main")
+
+
+def test_raiseonmergeconflicts_valid_without_conflicts_returns_none() -> None:
+    assert compare("is", DulwichVersioner._raise_on_merge_conflicts("main", []), None)
+
+
+def test_raiseonmergeconflicts_invalid_lists_conflicted_paths() -> None:
+    with pytest.raises(MergeConflictError, match=r"2 conflicted file\(s\).*a\.txt, b\.txt"):
+        DulwichVersioner._raise_on_merge_conflicts("main", [b"a.txt", b"b.txt"])
+
+
+def test_headsha_valid_returns_head(mock_repo) -> None:
+    mock_repo.head.return_value = b"sha"
+    assert compare("eq", DulwichVersioner._head_sha(mock_repo), b"sha")
+
+
+def test_headsha_valid_unborn_branch_returns_none(mock_repo) -> None:
+    mock_repo.head.side_effect = KeyError(b"HEAD")
+    assert compare("is", DulwichVersioner._head_sha(mock_repo), None)
+
+
+@pytest.mark.parametrize(
+    "old, new, expected",
+    [
+        pytest.param(b"same", b"same", PullResult(old_commit_id="same", new_commit_id="same"), id="unchanged"),
+        pytest.param(b"old", None, PullResult(old_commit_id="old"), id="no-new-commit"),
+    ],
+)
+def test_buildpullresult_valid_without_new_changes(
+    mock_repo, old: bytes, new: bytes | None, expected: PullResult
+) -> None:
+    assert compare("eq", DulwichVersioner._build_pull_result(mock_repo, old, new), expected)
+
+
+@pytest.mark.parametrize("old", [b"old", None], ids=["with-old-commit", "unborn-branch"])
+def test_buildpullresult_valid_sorts_changes_by_kind(mocker: MockerFixture, mock_repo, old: bytes | None) -> None:
+    def entry(path: bytes) -> TreeEntry:
+        return TreeEntry(path, 0o100644, b"sha")
+
+    mocker.patch(
+        f"{MODULE}.tree_changes",
+        autospec=True,
+        return_value=[
+            TreeChange(CHANGE_ADD, None, entry(b"z.txt")),
+            TreeChange(CHANGE_ADD, None, entry(b"b.txt")),
+            TreeChange(CHANGE_MODIFY, entry(b"m.txt"), entry(b"m.txt")),
+            TreeChange(CHANGE_DELETE, entry(b"d.txt"), None),
+        ],
+    )
+    expected = PullResult(
+        old_commit_id="old" if old else None,
+        new_commit_id="new",
+        added=["b.txt", "z.txt"],
+        modified=["m.txt"],
+        deleted=["d.txt"],
+    )
+    assert compare("eq", DulwichVersioner._build_pull_result(mock_repo, old, b"new"), expected)
+
+
+def test_ensureremotebranchexists_valid_present_ref_returns_none(versioner: DulwichVersioner, mock_repo) -> None:
+    mock_repo.get_refs.return_value = {b"refs/remotes/origin/main": b"x"}
+    assert compare("is", versioner._ensure_remote_branch_exists(mock_repo, b"refs/remotes/origin/main", "main"), None)
+
+
+def test_ensureremotebranchexists_invalid_missing_ref_raises(versioner: DulwichVersioner, mock_repo) -> None:
+    mock_repo.get_refs.return_value = {}
+    with pytest.raises(BranchNotFoundError):
+        versioner._ensure_remote_branch_exists(mock_repo, b"refs/remotes/origin/main", "main")
+
+
+# --- commit ---
+
+
+def test_commit_valid_without_staged_changes_returns_none(
+    mocker: MockerFixture, versioner: DulwichVersioner, stub_repository, mock_porcelain
+) -> None:
+    mocker.patch.object(DulwichVersioner, "_has_staged_changes", return_value=False)
+    assert compare("is", versioner.commit("/r", "msg"), None)
+
+
+def test_commit_valid_returns_decoded_commit_id(
+    mocker: MockerFixture, versioner: DulwichVersioner, stub_repository, mock_porcelain
+) -> None:
+    mocker.patch.object(DulwichVersioner, "_has_staged_changes", return_value=True)
+    mock_porcelain.commit.return_value = b"abc"
+    assert compare("eq", versioner.commit("/r", "msg"), "abc")
+
+
+@pytest.mark.parametrize(
+    "author, expected",
+    [
+        pytest.param(None, DEFAULT_AUTHOR.to_bytes(), id="default"),
+        pytest.param(Author(name="Alice", email="a@x.org"), b"Alice <a@x.org>", id="per-call"),
+    ],
+)
+def test_commit_valid_records_author_and_committer(
+    mocker: MockerFixture,
+    versioner: DulwichVersioner,
+    stub_repository,
+    mock_repo,
+    mock_porcelain,
+    author: Author | None,
+    expected: bytes,
+) -> None:
+    mocker.patch.object(DulwichVersioner, "_has_staged_changes", return_value=True)
+    mock_porcelain.commit.return_value = b"abc"
+    versioner.commit("/r", "msg", author=author)
+    mock_porcelain.commit.assert_called_once_with(
+        mock_repo, message="msg", author=expected, committer=expected, no_verify=True
+    )
+
+
+@pytest.mark.parametrize("error", DULWICH_ERRORS)
+def test_commit_invalid_wraps_dulwich_error(
+    mocker: MockerFixture, versioner: DulwichVersioner, stub_repository, mock_porcelain, error: Exception
+) -> None:
+    mocker.patch.object(DulwichVersioner, "_has_staged_changes", return_value=True)
+    mock_porcelain.commit.side_effect = error
+    with pytest.raises(VersionerError, match="Failed to commit"):
+        versioner.commit("/r", "msg")
+
+
+# --- push ---
+
+
+def test_push_valid_pushes_current_branch_to_target(
+    mocker: MockerFixture, mock_auth, stub_repository, mock_repo, mock_porcelain
+) -> None:
+    mock_repo.refs.follow.return_value = ([b"HEAD", b"refs/heads/dev"], b"sha")
+    DulwichVersioner(auth=mock_auth).push("/r", "main")
+    mock_porcelain.push.assert_called_once_with(
+        mock_repo,
+        b"origin",
+        refspecs=["refs/heads/dev:refs/heads/main"],
+        errstream=mocker.ANY,
+        username="user",
+        password="pass",
+    )
+
+
+def test_push_invalid_detached_head_raises(versioner: DulwichVersioner, stub_repository, mock_repo) -> None:
+    mock_repo.refs.follow.return_value = ([b"HEAD"], b"sha")
+    with pytest.raises(DetachedHeadError):
+        versioner.push("/r", "main")
+
+
+@pytest.mark.parametrize("error", [*DULWICH_ERRORS, RuntimeError("boom")])
+def test_push_invalid_wraps_push_failures(
+    versioner: DulwichVersioner, stub_repository, mock_repo, mock_porcelain, error: Exception
+) -> None:
+    mock_repo.refs.follow.return_value = ([b"HEAD", b"refs/heads/dev"], b"sha")
+    mock_porcelain.push.side_effect = error
+    with pytest.raises(VersionerError, match="Failed to push"):
+        versioner.push("/r", "main")
+
+
+def test_pushbranches_valid_pushes_same_named_refspecs(
+    mocker: MockerFixture, mock_auth, stub_repository, mock_repo, mock_porcelain
+) -> None:
+    DulwichVersioner(auth=mock_auth).push_branches("/r", ["a", "b"])
+    mock_porcelain.push.assert_called_once_with(
+        mock_repo,
+        b"origin",
+        refspecs=["refs/heads/a:refs/heads/a", "refs/heads/b:refs/heads/b"],
+        errstream=mocker.ANY,
+        username="user",
+        password="pass",
+    )
+
+
+def test_pushbranches_valid_empty_list_is_noop(versioner: DulwichVersioner, stub_repository, mock_porcelain) -> None:
+    versioner.push_branches("/r", [])
+    mock_porcelain.push.assert_not_called()
+
+
+@pytest.mark.parametrize("error", [*DULWICH_ERRORS, RuntimeError("boom")])
+def test_pushbranches_invalid_wraps_push_failures(
+    versioner: DulwichVersioner, stub_repository, mock_porcelain, error: Exception
+) -> None:
+    mock_porcelain.push.side_effect = error
+    with pytest.raises(VersionerError, match="Failed to push branches"):
+        versioner.push_branches("/r", ["a"])
+
+
+def test_pushbranches_invalid_keeps_versioner_error(versioner: DulwichVersioner, mocker: MockerFixture) -> None:
+    mocker.patch.object(DulwichVersioner, "_get_repository", side_effect=NoSuchRepositoryPathError("x"))
+    with pytest.raises(NoSuchRepositoryPathError):
+        versioner.push_branches("/r", ["a"])
+
+
+def test_push_invalid_keeps_versioner_error_of_the_repository(versioner: DulwichVersioner, mocker: MockerFixture) -> None:
+    mocker.patch.object(DulwichVersioner, "_get_repository", side_effect=NoSuchRepositoryPathError("x"))
+    with pytest.raises(NoSuchRepositoryPathError):
+        versioner.push("/r", "main")
+
+
+# --- clone ---
+
+
+def test_ensurecleanclonetarget_valid_removes_existing_directory(versioner: DulwichVersioner, tmp_path: Path) -> None:
+    _write(tmp_path, "target/f.txt")
+    versioner._ensure_clean_clone_target(tmp_path / "target")
+    assert compare("eq", (tmp_path / "target").exists(), False)
+
+
+def test_ensurecleanclonetarget_invalid_leftover_directory_raises(
+    mocker: MockerFixture, versioner: DulwichVersioner, tmp_path: Path
+) -> None:
+    mocker.patch(f"{MODULE}.shutil", autospec=True)
+    (tmp_path / "target").mkdir()
+    with pytest.raises(VersionerError, match="still exists"):
+        versioner._ensure_clean_clone_target(tmp_path / "target")
+
+
+def test_clone_valid_returns_the_cloned_repository(
+    versioner: DulwichVersioner, stub_clean_target, mock_porcelain, tmp_path: Path
+) -> None:
+    assert compare("is", versioner.clone("url", tmp_path / "x" / "c"), mock_porcelain.clone.return_value)
+
+
+@pytest.mark.parametrize(
+    "options, extra",
+    [
+        pytest.param({}, {}, id="defaults"),
+        pytest.param({"branch": "dev", "depth": 1}, {"branch": "dev", "depth": 1}, id="branch-and-depth"),
+    ],
+)
+def test_clone_valid_passes_auth_and_options(
+    mocker: MockerFixture, mock_auth, stub_clean_target, mock_porcelain, tmp_path: Path, options: dict, extra: dict
+) -> None:
+    DulwichVersioner(auth=mock_auth).clone("url", tmp_path / "c", **options)
+    mock_porcelain.clone.assert_called_once_with(
+        "url", str(tmp_path / "c"), errstream=mocker.ANY, username="user", password="pass", **extra
     )
 
 
 @pytest.mark.parametrize(
-    "params, expected",
+    "error, expected",
     [
-        ({"branch": "missing", "available": ["main", "dev"]}, "Version 'missing' not found. Available versions: main, dev"),
-        ({"branch": "missing", "available": []}, "Version 'missing' not found"),
+        pytest.param(GitProtocolError("x"), VersionerError, id="dulwich"),
+        pytest.param(RuntimeError("x"), VersionerError, id="generic"),
     ],
 )
-def test_create_branch_not_found_error_valid_builds_message(
-    bare_versioner: DulwichVersioner,
-    params: dict,
-    expected: str,
+def test_clone_invalid_wraps_clone_failures(
+    versioner: DulwichVersioner, stub_clean_target, mock_porcelain, tmp_path: Path, error: Exception, expected: type
 ) -> None:
-    error = bare_versioner._create_branch_not_found_error(
-        params["branch"],
-        params["available"],
-    )
-    assert compare("eq", str(error), expected)
+    mock_porcelain.clone.side_effect = error
+    with pytest.raises(expected, match="Failed to clone"):
+        versioner.clone("url", tmp_path / "c")
 
 
-def test_checkout_remote_branch_valid_creates_and_checks_out(
-    bare_versioner: DulwichVersioner,
+def test_clone_invalid_keeps_versioner_error(
+    versioner: DulwichVersioner, stub_clean_target, tmp_path: Path
 ) -> None:
-    mock_repo = MagicMock()
-    with (
-        patch("git.versioner.dulwich_versioner.porcelain.branch_create") as mock_create,
-        patch("git.versioner.dulwich_versioner.porcelain.checkout") as mock_checkout,
-    ):
-        bare_versioner._checkout_remote_branch(mock_repo, "main")
-    mock_create.assert_called_once_with(mock_repo, "main", objectish="origin/main")
-    mock_checkout.assert_called_once_with(mock_repo, target="main")
+    stub_clean_target.side_effect = VersionerError("still exists")
+    with pytest.raises(VersionerError, match="still exists"):
+        versioner.clone("url", tmp_path / "c")
 
 
-def test_checkout_remote_branch_invalid_wraps_error(
-    bare_versioner: DulwichVersioner,
+# --- list_remote_branches / remote_exists ---
+
+
+def test_listremotebranches_valid_returns_sorted_branch_names(
+    mock_auth, mock_porcelain
 ) -> None:
-    mock_repo = MagicMock()
-    with (
-        patch(
-            "git.versioner.dulwich_versioner.porcelain.branch_create",
-            side_effect=DulwichPorcelainError("branch failed"),
-        ),
-        pytest.raises(VersionerError, match="Failed to create and checkout branch"),
-    ):
-        bare_versioner._checkout_remote_branch(mock_repo, "main")
+    mock_porcelain.ls_remote.return_value.refs = {b"refs/heads/b": b"1", b"refs/heads/a": b"2", b"refs/tags/t": b"3"}
+    assert compare("eq", DulwichVersioner(auth=mock_auth).list_remote_branches("url"), ["a", "b"])
 
 
-def test_checkout_local_branch_valid_checks_out(
-    bare_versioner: DulwichVersioner,
+def test_listremotebranches_valid_passes_auth_kwargs(mock_auth, mock_porcelain) -> None:
+    mock_porcelain.ls_remote.return_value.refs = {}
+    DulwichVersioner(auth=mock_auth).list_remote_branches("url")
+    mock_porcelain.ls_remote.assert_called_once_with("url", username="user", password="pass")
+
+
+@pytest.mark.parametrize("error", [*DULWICH_ERRORS, RuntimeError("boom")])
+def test_listremotebranches_invalid_wraps_failures(
+    versioner: DulwichVersioner, mock_porcelain, error: Exception
 ) -> None:
-    mock_repo = MagicMock()
-    with patch(
-        "git.versioner.dulwich_versioner.porcelain.checkout",
-    ) as mock_checkout:
-        bare_versioner._checkout_local_branch(mock_repo, "main")
-    mock_checkout.assert_called_once_with(mock_repo, target="main")
+    mock_porcelain.ls_remote.side_effect = error
+    with pytest.raises(VersionerError, match="Failed to list remote branches"):
+        versioner.list_remote_branches("url")
 
 
-def test_checkout_local_branch_invalid_wraps_error(
-    bare_versioner: DulwichVersioner,
+def test_listremotebranches_invalid_keeps_versioner_error(versioner: DulwichVersioner, mocker: MockerFixture) -> None:
+    mocker.patch.object(DulwichVersioner, "_dulwich_remote_kwargs", side_effect=VersionerError("x"))
+    with pytest.raises(VersionerError, match="^x$"):
+        versioner.list_remote_branches("url")
+
+
+def test_remoteexists_valid_reachable_remote(versioner: DulwichVersioner, mock_porcelain) -> None:
+    assert compare("eq", versioner.remote_exists("url"), True)
+
+
+def test_remoteexists_valid_unreachable_remote(versioner: DulwichVersioner, mock_porcelain) -> None:
+    mock_porcelain.ls_remote.side_effect = RuntimeError("down")
+    assert compare("eq", versioner.remote_exists("url"), False)
+
+
+# --- branch helpers ---
+
+
+def test_getavailablebranches_valid_lists_local_and_remote(versioner: DulwichVersioner, mock_repo) -> None:
+    mock_repo.get_refs.return_value = {
+        b"refs/heads/main": b"1",
+        b"refs/remotes/origin/dev": b"2",
+        b"refs/tags/v1": b"3",
+    }
+    assert compare("eq", versioner._get_available_branches(mock_repo), ["main", "dev"])
+
+
+@pytest.mark.parametrize(
+    "available, expected",
+    [
+        (["a", "b"], "Version 'x' not found. Available versions: a, b"),
+        ([], "Version 'x' not found"),
+    ],
+)
+def test_createbranchnotfounderror_valid_builds_message(
+    versioner: DulwichVersioner, available: list[str], expected: str
 ) -> None:
-    mock_repo = MagicMock()
-    with (
-        patch(
-            "git.versioner.dulwich_versioner.porcelain.checkout",
-            side_effect=DulwichPorcelainError("checkout failed"),
-        ),
-        pytest.raises(VersionerError, match="Failed to checkout local branch"),
-    ):
-        bare_versioner._checkout_local_branch(mock_repo, "main")
+    assert compare("eq", str(versioner._create_branch_not_found_error("x", available)), expected)
 
 
-def test_checkout_invalid_wraps_dulwich_error(bare_versioner: DulwichVersioner) -> None:
-    mock_repo = MagicMock()
-    mock_repo.get_refs.side_effect = DulwichPorcelainError("refs failed")
-    with (
-        patch.object(bare_versioner, "_get_repository", return_value=mock_repo),
-        pytest.raises(VersionerError, match="Failed to checkout branch"),
-    ):
-        bare_versioner.checkout("/test/path", "main")
+def test_createbranchnotfounderror_valid_is_a_branch_not_found_error(versioner: DulwichVersioner) -> None:
+    assert compare("eq", type(versioner._create_branch_not_found_error("x", [])), BranchNotFoundError)
 
 
-def test_select_branch_valid_returns_remote_match(
-    bare_versioner: DulwichVersioner,
+def test_checkoutremotebranch_valid_creates_tracking_branch(
+    versioner: DulwichVersioner, mock_repo, mock_porcelain
 ) -> None:
-    mock_repo = MagicMock()
-    mock_repo.get_refs.return_value = {b"refs/remotes/origin/develop": b"sha2"}
-    with patch.object(bare_versioner, "_get_repository", return_value=mock_repo):
-        assert compare(
-            "eq",
-            bare_versioner.select_branch("/test/path", ["develop"]),
-            "develop",
-        )
+    versioner._checkout_remote_branch(mock_repo, "dev")
+    mock_porcelain.branch_create.assert_called_once_with(mock_repo, "dev", objectish="origin/dev")
 
 
-def test_stash_invalid_wraps_dulwich_error(bare_versioner: DulwichVersioner) -> None:
-    mock_repo = MagicMock()
-    with (
-        patch.object(bare_versioner, "_get_repository", return_value=mock_repo),
-        patch.object(bare_versioner, "_has_working_tree_changes", return_value=True),
-        patch(
-            "git.versioner.dulwich_versioner.porcelain.stash_push",
-            side_effect=DulwichPorcelainError("stash failed"),
-        ),
-        pytest.raises(VersionerError, match="Failed to stash changes"),
-    ):
-        bare_versioner.stash("/test/path")
-
-
-def test_safe_pull_valid_without_stash(bare_versioner: DulwichVersioner) -> None:
-    with (
-        patch.object(bare_versioner, "stash", return_value=False),
-        patch.object(bare_versioner, "pull") as mock_pull,
-        patch.object(bare_versioner, "_apply_stash_at") as mock_apply,
-    ):
-        bare_versioner.safe_pull("/test/path", "main")
-    mock_pull.assert_called_once_with("/test/path", "main")
-    mock_apply.assert_not_called()
-
-
-def test_safe_pull_valid_restores_stash_after_success(
-    bare_versioner: DulwichVersioner,
+def test_checkoutremotebranch_valid_checks_the_branch_out(
+    versioner: DulwichVersioner, mock_repo, mock_porcelain
 ) -> None:
-    with (
-        patch.object(bare_versioner, "stash", return_value=True),
-        patch.object(bare_versioner, "pull"),
-        patch.object(bare_versioner, "_apply_stash_at") as mock_apply,
-    ):
-        bare_versioner.safe_pull("/test/path", "main")
-    mock_apply.assert_called_once_with("/test/path")
+    versioner._checkout_remote_branch(mock_repo, "dev")
+    mock_porcelain.checkout.assert_called_once_with(mock_repo, target="dev")
 
 
-def test_safe_pull_valid_restores_stash_after_pull_failure(
-    bare_versioner: DulwichVersioner,
+@pytest.mark.parametrize("error", DULWICH_ERRORS)
+def test_checkoutremotebranch_invalid_wraps_dulwich_error(
+    versioner: DulwichVersioner, mock_repo, mock_porcelain, error: Exception
 ) -> None:
-    with (
-        patch.object(bare_versioner, "stash", return_value=True),
-        patch.object(
-            bare_versioner,
-            "pull",
-            side_effect=VersionerError("pull failed"),
-        ),
-        patch.object(bare_versioner, "_apply_stash_at") as mock_apply,
-    ):
-        with pytest.raises(VersionerError, match="pull failed"):
-            bare_versioner.safe_pull("/test/path", "main")
-    mock_apply.assert_called_once_with("/test/path")
+    mock_porcelain.branch_create.side_effect = error
+    with pytest.raises(VersionerError, match="from remote"):
+        versioner._checkout_remote_branch(mock_repo, "dev")
 
 
-def test_safe_pull_invalid_wraps_dulwich_error(bare_versioner: DulwichVersioner) -> None:
-    # safe_pull stashes first, so an unopenable repository surfaces from stash.
-    with (
-        patch.object(
-            bare_versioner,
-            "_get_repository",
-            side_effect=NotGitRepository("not a repo"),
-        ),
-        pytest.raises(VersionerError, match="Failed to stash changes"),
-    ):
-        bare_versioner.safe_pull("/test/path", "main")
-
-
-def test_apply_stash_at_valid_opens_and_applies(
-    bare_versioner: DulwichVersioner,
+def test_checkoutlocalbranch_valid_checks_the_branch_out(
+    versioner: DulwichVersioner, mock_repo, mock_porcelain
 ) -> None:
-    mock_repo = MagicMock()
-    with (
-        patch.object(bare_versioner, "_get_repository", return_value=mock_repo),
-        patch.object(bare_versioner, "_apply_stash") as mock_apply,
-    ):
-        bare_versioner._apply_stash_at("/test/path")
-    mock_apply.assert_called_once_with(mock_repo)
-    mock_repo.close.assert_called_once()
+    versioner._checkout_local_branch(mock_repo, "dev")
+    mock_porcelain.checkout.assert_called_once_with(mock_repo, target="dev")
 
 
-def test_apply_stash_valid_no_entries_is_noop(bare_versioner: DulwichVersioner) -> None:
-    mock_repo = MagicMock()
-    with (
-        patch(
-            "git.versioner.dulwich_versioner.porcelain.stash_list",
-            return_value=[],
-        ),
-        patch("git.versioner.dulwich_versioner.porcelain.stash_pop") as mock_pop,
-    ):
-        bare_versioner._apply_stash(mock_repo)
-    mock_pop.assert_not_called()
-
-
-def test_apply_stash_valid_pops_most_recent(bare_versioner: DulwichVersioner) -> None:
-    mock_repo = MagicMock()
-    with (
-        patch(
-            "git.versioner.dulwich_versioner.porcelain.stash_list",
-            return_value=[b"stash@{0}"],
-        ),
-        patch("git.versioner.dulwich_versioner.porcelain.stash_pop") as mock_pop,
-    ):
-        bare_versioner._apply_stash(mock_repo)
-    mock_pop.assert_called_once_with(mock_repo)
-
-
-def test_apply_stash_invalid_wraps_dulwich_error(
-    bare_versioner: DulwichVersioner,
+@pytest.mark.parametrize("error", DULWICH_ERRORS)
+def test_checkoutlocalbranch_invalid_wraps_dulwich_error(
+    versioner: DulwichVersioner, mock_repo, mock_porcelain, error: Exception
 ) -> None:
-    mock_repo = MagicMock()
-    with (
-        patch(
-            "git.versioner.dulwich_versioner.porcelain.stash_list",
-            return_value=[b"stash@{0}"],
-        ),
-        patch(
-            "git.versioner.dulwich_versioner.porcelain.stash_pop",
-            side_effect=DulwichPorcelainError("pop failed"),
-        ),
-        pytest.raises(VersionerError, match="Failed to apply stash"),
-    ):
-        bare_versioner._apply_stash(mock_repo)
+    mock_porcelain.checkout.side_effect = error
+    with pytest.raises(VersionerError, match="local branch"):
+        versioner._checkout_local_branch(mock_repo, "dev")
 
 
-def test_safe_pull_valid_logs_when_stash_restore_fails(
-    bare_versioner: DulwichVersioner,
+# --- checkout / select_branch ---
+
+
+def test_checkout_valid_prefers_the_local_branch(
+    versioner: DulwichVersioner, stub_repository, mock_repo, mock_porcelain
 ) -> None:
-    mock_repo = MagicMock()
-    with (
-        patch.object(bare_versioner, "_get_repository", return_value=mock_repo),
-        patch.object(bare_versioner, "stash", return_value=True),
-        patch.object(
-            bare_versioner,
-            "pull",
-            side_effect=VersionerError("pull failed"),
-        ),
-        patch.object(
-            bare_versioner,
-            "_apply_stash",
-            side_effect=VersionerError("restore failed"),
-        ),
-        patch("git.versioner.dulwich_versioner.log.warning") as mock_warning,
-    ):
-        with pytest.raises(VersionerError, match="pull failed"):
-            bare_versioner.safe_pull("/test/path", "main")
-    mock_warning.assert_called_once()
+    mock_repo.get_refs.return_value = {b"refs/heads/dev": b"1", b"refs/remotes/origin/dev": b"1"}
+    versioner.checkout("/r", "dev")
+    mock_porcelain.checkout.assert_called_once_with(mock_repo, target="dev")
 
 
-def test_remote_exists_valid_uses_ssh_agent_auth() -> None:
-    """Test remote_exists works purely through Dulwich with SSH agent auth."""
-    from auth.ssh.factory import add_ssh_auth
+def test_checkout_valid_creates_branch_from_remote(
+    versioner: DulwichVersioner, stub_repository, mock_repo, mock_porcelain
+) -> None:
+    mock_repo.get_refs.return_value = {b"refs/remotes/origin/dev": b"1"}
+    versioner.checkout("/r", "dev")
+    mock_porcelain.branch_create.assert_called_once_with(mock_repo, "dev", objectish="origin/dev")
 
-    with (
-        patch.dict("os.environ", {"SSH_AUTH_SOCK": "/tmp/ssh-agent"}, clear=True),
-        patch(
-            "git.versioner.dulwich_versioner.porcelain.ls_remote",
-            return_value=LsRemoteResult(
-                refs={b"refs/heads/main": b"sha1"}, symrefs={}
-            ),
-        ),
-    ):
-        auth = add_ssh_auth("ssh", username="git", use_agent=True)
-        versioner = DulwichVersioner(auth=auth)
-        assert compare(
-            "eq",
-            versioner.remote_exists("git@github.com:test/repo.git"),
-            True,
-        )
+
+def test_checkout_invalid_unknown_branch_lists_alternatives(
+    versioner: DulwichVersioner, stub_repository, mock_repo
+) -> None:
+    mock_repo.get_refs.return_value = {b"refs/heads/main": b"1"}
+    with pytest.raises(BranchNotFoundError, match="Available versions: main"):
+        versioner.checkout("/r", "dev")
+
+
+def test_checkout_invalid_wraps_dulwich_error(versioner: DulwichVersioner, stub_repository, mock_repo) -> None:
+    mock_repo.get_refs.side_effect = GitProtocolError("boom")
+    with pytest.raises(VersionerError, match="Failed to checkout branch"):
+        versioner.checkout("/r", "dev")
+
+
+@pytest.mark.parametrize(
+    "branches, refs, expected",
+    [
+        pytest.param([], {}, None, id="no-candidates"),
+        pytest.param(["a", "b"], {b"refs/heads/b": b"1"}, "b", id="local"),
+        pytest.param(["a", "b"], {b"refs/remotes/origin/a": b"1", b"refs/heads/b": b"1"}, "a", id="first-remote"),
+        pytest.param(["a"], {}, None, id="none-found"),
+    ],
+)
+def test_selectbranch_valid_returns_first_existing_branch(
+    versioner: DulwichVersioner, stub_repository, mock_repo, branches: list, refs: dict, expected: str | None
+) -> None:
+    mock_repo.get_refs.return_value = refs
+    assert compare("eq", versioner.select_branch("/r", branches), expected)
+
+
+# --- stash / safe_pull ---
+
+
+def test_stash_valid_without_changes_returns_false(
+    mocker: MockerFixture, versioner: DulwichVersioner, stub_repository, mock_porcelain
+) -> None:
+    mocker.patch.object(DulwichVersioner, "_has_working_tree_changes", return_value=False)
+    assert compare("eq", versioner.stash("/r"), False)
+
+
+def test_stash_valid_with_changes_returns_true(
+    mocker: MockerFixture, versioner: DulwichVersioner, stub_repository, mock_porcelain
+) -> None:
+    mocker.patch.object(DulwichVersioner, "_has_working_tree_changes", return_value=True)
+    assert compare("eq", versioner.stash("/r", "msg"), True)
+
+
+def test_stash_valid_with_changes_pushes_a_stash(
+    mocker: MockerFixture, versioner: DulwichVersioner, stub_repository, mock_repo, mock_porcelain
+) -> None:
+    mocker.patch.object(DulwichVersioner, "_has_working_tree_changes", return_value=True)
+    versioner.stash("/r")
+    mock_porcelain.stash_push.assert_called_once_with(mock_repo)
+
+
+@pytest.mark.parametrize("error", DULWICH_ERRORS)
+def test_stash_invalid_wraps_dulwich_error(
+    mocker: MockerFixture, versioner: DulwichVersioner, stub_repository, error: Exception
+) -> None:
+    mocker.patch.object(DulwichVersioner, "_has_working_tree_changes", side_effect=error)
+    with pytest.raises(VersionerError, match="Failed to stash"):
+        versioner.stash("/r")
+
+
+def test_safepull_valid_returns_the_pull_result(versioner: DulwichVersioner, mock_pull_steps) -> None:
+    assert compare("eq", versioner.safe_pull("/r", "main"), PullResult(new_commit_id="n"))
+
+
+def test_safepull_valid_restores_the_stash(versioner: DulwichVersioner, mock_pull_steps) -> None:
+    versioner.safe_pull("/r", "main")
+    mock_pull_steps.apply.assert_called_once_with(versioner, "/r")
+
+
+def test_safepull_valid_without_stash_applies_nothing(versioner: DulwichVersioner, mock_pull_steps) -> None:
+    mock_pull_steps.stash.return_value = False
+    versioner.safe_pull("/r", "main")
+    mock_pull_steps.apply.assert_not_called()
+
+
+def test_safepull_invalid_pull_failure_restores_the_stash(versioner: DulwichVersioner, mock_pull_steps) -> None:
+    mock_pull_steps.pull.side_effect = VersionerError("pull")
+    with suppress(VersionerError):
+        versioner.safe_pull("/r", "main")
+    mock_pull_steps.apply.assert_called_once_with(versioner, "/r")
+
+
+def test_safepull_invalid_pull_failure_is_reraised(versioner: DulwichVersioner, mock_pull_steps) -> None:
+    mock_pull_steps.pull.side_effect = VersionerError("pull")
+    with pytest.raises(VersionerError, match="^pull$"):
+        versioner.safe_pull("/r", "main")
+
+
+def test_safepull_invalid_restore_failure_after_pull_failure_is_logged(
+    mocker: MockerFixture, versioner: DulwichVersioner, mock_pull_steps
+) -> None:
+    mock_log = mocker.patch(f"{MODULE}.log", autospec=True)
+    mock_pull_steps.pull.side_effect = VersionerError("pull")
+    mock_pull_steps.apply.side_effect = RuntimeError("restore")
+    with suppress(VersionerError):
+        versioner.safe_pull("/r", "main")
+    mock_log.warning.assert_called_once_with("Failed to restore stash after pull failure: %s", mocker.ANY)
+
+
+@pytest.mark.parametrize("error", DULWICH_ERRORS)
+def test_safepull_invalid_wraps_dulwich_error(versioner: DulwichVersioner, mock_pull_steps, error: Exception) -> None:
+    mock_pull_steps.pull.side_effect = error
+    with pytest.raises(VersionerError, match="Failed to perform safe pull"):
+        versioner.safe_pull("/r", "main")
+
+
+def test_applystashat_valid_applies_the_stash_of_the_repository(
+    mocker: MockerFixture, versioner: DulwichVersioner, stub_repository, mock_repo
+) -> None:
+    mock_apply = mocker.patch.object(DulwichVersioner, "_apply_stash", autospec=True)
+    versioner._apply_stash_at("/r")
+    mock_apply.assert_called_once_with(versioner, mock_repo)
+
+
+def test_applystash_valid_without_entries_is_noop(versioner: DulwichVersioner, mock_repo, mock_porcelain) -> None:
+    mock_porcelain.stash_list.return_value = []
+    versioner._apply_stash(mock_repo)
+    mock_porcelain.stash_pop.assert_not_called()
+
+
+def test_applystash_valid_pops_the_latest_stash(versioner: DulwichVersioner, mock_repo, mock_porcelain) -> None:
+    mock_porcelain.stash_list.return_value = [object()]
+    versioner._apply_stash(mock_repo)
+    mock_porcelain.stash_pop.assert_called_once_with(mock_repo)
+
+
+@pytest.mark.parametrize("error", DULWICH_ERRORS)
+def test_applystash_invalid_wraps_dulwich_error(
+    versioner: DulwichVersioner, mock_repo, mock_porcelain, error: Exception
+) -> None:
+    mock_porcelain.stash_list.return_value = [object()]
+    mock_porcelain.stash_pop.side_effect = error
+    with pytest.raises(VersionerError, match="Failed to apply stash"):
+        versioner._apply_stash(mock_repo)

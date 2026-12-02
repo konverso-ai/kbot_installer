@@ -1,298 +1,358 @@
 """Tests for database.postgres_cluster module."""
 
+import contextlib
 from pathlib import Path
-from subprocess import CompletedProcess
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
 
+import psutil
 import pytest
 
 from database import postgres_cluster
-from database.base import InternalDbSettings
 from utils.utils_for_unit_tests import compare
 
 
-@pytest.fixture
-def settings(tmp_path: Path) -> InternalDbSettings:
-    return InternalDbSettings(
-        database="db",
-        user="user",
-        password="password",
-        psql_path=tmp_path / "pg" / "bin" / "psql",
-        schema_paths=[tmp_path / "schema.sql"],
-        pg_dir=tmp_path / "pg",
-        pg_data=tmp_path / "pg" / "data",
-        log_path=tmp_path / "pg" / "logs" / "postgres.log",
-        admin_password="admin",
+def _listening(port: int, pid: int) -> SimpleNamespace:
+    return SimpleNamespace(laddr=SimpleNamespace(port=port), status=psutil.CONN_LISTEN, pid=pid)
+
+
+def test_is_initialized_valid_returns_true_when_pg_version_exists(internal_settings) -> None:
+    """Test a data directory holding PG_VERSION is initialized."""
+    internal_settings.pg_data.mkdir(parents=True)
+    (internal_settings.pg_data / "PG_VERSION").write_text("16")
+
+    assert compare("is", postgres_cluster.is_initialized(internal_settings), True)  # noqa: FBT003
+
+
+def test_is_initialized_valid_returns_false_when_missing(internal_settings) -> None:
+    """Test a data directory without PG_VERSION is not initialized."""
+    assert compare("is", postgres_cluster.is_initialized(internal_settings), False)  # noqa: FBT003
+
+
+@pytest.mark.parametrize(
+    ("version", "expected"),
+    [
+        ("9.6.1", "9.6"),
+        ("9.6", "9.6"),
+        ("10.4", "10"),
+        ("11", "11"),
+        ("16.10", "16"),
+        (" 16\n", "16"),
+    ],
+)
+def test_major_version_valid_matches_pg_version_file_format(version, expected) -> None:
+    """Test the major part follows the X.Y before 10 and X from 10 rule."""
+    assert compare("eq", postgres_cluster.major_version(version), expected)
+
+
+def test_data_major_version_valid_reads_pg_version(internal_settings) -> None:
+    """Test the version is read from PG_VERSION."""
+    internal_settings.pg_data.mkdir(parents=True)
+    (internal_settings.pg_data / "PG_VERSION").write_text("11\n")
+
+    assert compare("eq", postgres_cluster.data_major_version(internal_settings), "11")
+
+
+def test_data_major_version_valid_returns_none_when_not_initialized(internal_settings) -> None:
+    """Test an uninitialized cluster has no version."""
+    assert compare("is", postgres_cluster.data_major_version(internal_settings), None)
+
+
+def test_initdb_valid_calls_pg_ctl_initdb(mock_cluster_run, internal_settings) -> None:
+    """Test initdb runs pg_ctl with the data directory, encoding, locale and superuser."""
+    postgres_cluster.initdb(internal_settings)
+
+    mock_cluster_run.assert_called_once_with(
+        [
+            str(internal_settings.pg_bin / "pg_ctl"),
+            "-D",
+            str(internal_settings.pg_data),
+            "-o",
+            "-E UTF8",
+            "-o",
+            "--locale=en_US.utf8",
+            "-o",
+            "--username=postgres",
+            "initdb",
+        ],
+        check=False,
+        capture_output=True,
     )
 
 
-class TestIsInitialized:
-    """Test cases for is_initialized."""
+def test_initdb_valid_bootstraps_superuser_matching_admin_user(
+    mock_cluster_run, make_internal_settings
+) -> None:
+    """Test the superuser created by initdb is the configured admin user."""
+    postgres_cluster.initdb(make_internal_settings(admin_user="custom_admin"))
 
-    def test_isinitialized_valid_returns_true_when_pgversion_exists(
-        self, settings: InternalDbSettings
-    ) -> None:
-        settings.pg_data.mkdir(parents=True)
-        (settings.pg_data / "PG_VERSION").write_text("16")
-
-        assert postgres_cluster.is_initialized(settings) is True
-
-    def test_isinitialized_valid_returns_false_when_missing(
-        self, settings: InternalDbSettings
-    ) -> None:
-        assert postgres_cluster.is_initialized(settings) is False
+    assert compare("in", "--username=custom_admin", mock_cluster_run.call_args.args[0])
 
 
-class TestMajorVersion:
-    """Test cases for major_version and data_major_version."""
+def test_initdb_valid_creates_data_parent_directory(mock_cluster_run, internal_settings) -> None:
+    """Test the parent of the data directory is created."""
+    postgres_cluster.initdb(internal_settings)
 
-    @pytest.mark.parametrize(
-        ("version", "expected"),
-        [("9.6.1", "9.6"), ("9.6", "9.6"), ("10.4", "10"), ("11", "11"), ("16.10", "16"), (" 16\n", "16")],
+    assert compare("is", internal_settings.pg_data.parent.is_dir(), True)  # noqa: FBT003
+
+
+def test_initdb_invalid_raises_when_pg_ctl_fails(mock_cluster_run, internal_settings) -> None:
+    """Test a failing pg_ctl raises PostgresClusterError with its stderr."""
+    mock_cluster_run.return_value = SimpleNamespace(returncode=1, stderr=b"boom")
+
+    with pytest.raises(postgres_cluster.PostgresClusterError, match="boom"):
+        postgres_cluster.initdb(internal_settings)
+
+
+def test_is_running_valid_calls_pg_ctl_status(mock_cluster_run, internal_settings) -> None:
+    """Test is_running asks pg_ctl for the status of the data directory."""
+    postgres_cluster.is_running(internal_settings)
+
+    mock_cluster_run.assert_called_once_with(
+        [str(internal_settings.pg_bin / "pg_ctl"), "status", "--silent", "-D", str(internal_settings.pg_data)],
+        check=False,
+        capture_output=True,
     )
-    def test_majorversion_valid_matches_pgversion_file_format(self, version: str, expected: str) -> None:
-        assert postgres_cluster.major_version(version) == expected
-
-    def test_datamajorversion_valid_reads_pgversion(self, settings: InternalDbSettings) -> None:
-        settings.pg_data.mkdir(parents=True)
-        (settings.pg_data / "PG_VERSION").write_text("11\n")
-
-        assert postgres_cluster.data_major_version(settings) == "11"
-
-    def test_datamajorversion_valid_returns_none_when_not_initialized(self, settings: InternalDbSettings) -> None:
-        assert postgres_cluster.data_major_version(settings) is None
 
 
-class TestInitdb:
-    """Test cases for initdb."""
+@pytest.mark.parametrize(("returncode", "expected"), [(0, True), (1, False)])
+def test_is_running_valid_reflects_return_code(mock_cluster_run, internal_settings, returncode, expected) -> None:
+    """Test the server is running exactly when pg_ctl status returns 0."""
+    mock_cluster_run.return_value = SimpleNamespace(returncode=returncode)
 
-    def test_initdb_valid_calls_pgctl_with_encoding_and_locale(
-        self, settings: InternalDbSettings
-    ) -> None:
-        with patch("database.postgres_cluster.subprocess.run") as mock_run:
-            mock_run.return_value = CompletedProcess(args=[], returncode=0)
-
-            postgres_cluster.initdb(settings)
-
-            called_args = mock_run.call_args.args[0]
-            assert compare("in", str(settings.pg_bin / "pg_ctl"), called_args)
-            assert compare("in", f"-E {settings.encoding}", called_args)
-            assert compare("in", f"--locale={settings.locale}", called_args)
-            assert compare("in", f"--username={settings.admin_user}", called_args)
-
-    def test_initdb_valid_bootstraps_superuser_matching_admin_user(
-        self, tmp_path: Path
-    ) -> None:
-        settings = InternalDbSettings(
-            database="db",
-            user="user",
-            password="pwd",  # noqa: S106
-            psql_path=tmp_path / "pg" / "bin" / "psql",
-            schema_paths=[tmp_path / "schema.sql"],
-            pg_dir=tmp_path / "pg",
-            pg_data=tmp_path / "pg" / "data",
-            log_path=tmp_path / "pg" / "logs" / "postgres.log",
-            admin_password="admin",  # noqa: S106
-            admin_user="custom_admin",
-        )
-
-        with patch("database.postgres_cluster.subprocess.run") as mock_run:
-            mock_run.return_value = CompletedProcess(args=[], returncode=0)
-
-            postgres_cluster.initdb(settings)
-
-            called_args = mock_run.call_args.args[0]
-            assert compare("in", "--username=custom_admin", called_args)
-
-    def test_initdb_invalid_raises_when_pgctl_fails(
-        self, settings: InternalDbSettings
-    ) -> None:
-        with patch("database.postgres_cluster.subprocess.run") as mock_run:
-            mock_run.return_value = CompletedProcess(
-                args=[], returncode=1, stderr=b"boom"
-            )
-
-            with pytest.raises(postgres_cluster.PostgresClusterError, match="boom"):
-                postgres_cluster.initdb(settings)
+    assert compare("is", postgres_cluster.is_running(internal_settings), expected)
 
 
-class TestIsRunning:
-    """Test cases for is_running."""
+@pytest.mark.parametrize(("connect_ex", "expected"), [(0, True), (111, False)])
+def test_port_in_use_valid_reflects_connection_result(mock_socket, connect_ex, expected) -> None:
+    """Test a port is in use exactly when the TCP connection succeeds."""
+    mock_socket.return_value.__enter__.return_value.connect_ex.return_value = connect_ex
 
-    def test_isrunning_valid_returns_true_on_zero_returncode(
-        self, settings: InternalDbSettings
-    ) -> None:
-        with patch("database.postgres_cluster.subprocess.run") as mock_run:
-            mock_run.return_value = CompletedProcess(args=[], returncode=0)
-
-            assert postgres_cluster.is_running(settings) is True
-
-    def test_isrunning_valid_returns_false_on_nonzero_returncode(
-        self, settings: InternalDbSettings
-    ) -> None:
-        with patch("database.postgres_cluster.subprocess.run") as mock_run:
-            mock_run.return_value = CompletedProcess(args=[], returncode=1)
-
-            assert postgres_cluster.is_running(settings) is False
+    assert compare("is", postgres_cluster._port_in_use("localhost", 5432), expected)  # noqa: SLF001
 
 
-class TestStart:
-    """Test cases for start."""
+def test_port_in_use_valid_probes_host_and_port(mock_socket) -> None:
+    """Test the probe connects to the given host and port."""
+    postgres_cluster._port_in_use("db.local", 6543)  # noqa: SLF001
 
-    def test_start_valid_raises_when_not_running_afterward(
-        self, settings: InternalDbSettings
-    ) -> None:
-        with (
-            patch("database.postgres_cluster.subprocess.run") as mock_run,
-            patch("database.postgres_cluster.is_running", return_value=False),
-            patch("database.postgres_cluster._port_in_use", return_value=False),
-        ):
-            mock_run.return_value = CompletedProcess(args=[], returncode=1)
-
-            with pytest.raises(postgres_cluster.PostgresClusterError):
-                postgres_cluster.start(settings)
-
-    def test_start_invalid_includes_log_tail_in_error(
-        self, settings: InternalDbSettings
-    ) -> None:
-        settings.log_path.parent.mkdir(parents=True)
-        settings.log_path.write_text("FATAL:  lock file already exists\n")
-
-        with (
-            patch("database.postgres_cluster.subprocess.run") as mock_run,
-            patch("database.postgres_cluster.is_running", return_value=False),
-            patch("database.postgres_cluster._port_in_use", return_value=False),
-        ):
-            mock_run.return_value = CompletedProcess(args=[], returncode=1)
-
-            with pytest.raises(
-                postgres_cluster.PostgresClusterError,
-                match="lock file already exists",
-            ):
-                postgres_cluster.start(settings)
-
-    def test_start_valid_succeeds_when_running_afterward(
-        self, settings: InternalDbSettings
-    ) -> None:
-        with (
-            patch("database.postgres_cluster.subprocess.run") as mock_run,
-            patch("database.postgres_cluster.is_running", return_value=True),
-            patch("database.postgres_cluster._port_in_use", return_value=False),
-        ):
-            mock_run.return_value = CompletedProcess(args=[], returncode=0)
-
-            postgres_cluster.start(settings)
-
-            called_args = mock_run.call_args.args[0]
-            assert compare("in", f"-p{settings.port}", called_args)
-
-    def test_start_valid_includes_socket_dir_option_when_set(
-        self, settings: InternalDbSettings
-    ) -> None:
-        settings.socket_dir = settings.pg_data.parent / "run"
-
-        with (
-            patch("database.postgres_cluster.subprocess.run") as mock_run,
-            patch("database.postgres_cluster.is_running", return_value=True),
-            patch("database.postgres_cluster._port_in_use", return_value=False),
-        ):
-            mock_run.return_value = CompletedProcess(args=[], returncode=0)
-
-            postgres_cluster.start(settings)
-
-            called_args = mock_run.call_args.args[0]
-            assert compare("in", f"-k{settings.socket_dir}", called_args)
-            assert compare("eq", settings.socket_dir.is_dir(), True)  # noqa: FBT003
-
-    def test_start_invalid_raises_immediately_when_port_already_in_use(
-        self, settings: InternalDbSettings
-    ) -> None:
-        with (
-            patch("database.postgres_cluster.subprocess.run") as mock_run,
-            patch("database.postgres_cluster._port_in_use", return_value=True),
-            patch(
-                "database.postgres_cluster._find_port_owner_pid", return_value=1234
-            ),
-        ):
-            with pytest.raises(
-                postgres_cluster.PostgresClusterError, match="PID 1234"
-            ):
-                postgres_cluster.start(settings)
-
-            mock_run.assert_not_called()
-
-    def test_start_invalid_reports_port_in_use_without_pid_when_unknown(
-        self, settings: InternalDbSettings
-    ) -> None:
-        with (
-            patch("database.postgres_cluster.subprocess.run"),
-            patch("database.postgres_cluster._port_in_use", return_value=True),
-            patch(
-                "database.postgres_cluster._find_port_owner_pid", return_value=None
-            ),
-        ):
-            with pytest.raises(
-                postgres_cluster.PostgresClusterError,
-                match=f"port {settings.port}",
-            ):
-                postgres_cluster.start(settings)
+    mock_socket.return_value.__enter__.return_value.connect_ex.assert_called_once_with(("db.local", 6543))
 
 
-class TestStop:
-    """Test cases for stop."""
+def test_port_in_use_valid_uses_short_timeout(mock_socket) -> None:
+    """Test the probe does not block for long."""
+    postgres_cluster._port_in_use("localhost", 5432)  # noqa: SLF001
 
-    def test_stop_valid_calls_pgctl_stop(self, settings: InternalDbSettings) -> None:
-        with patch("database.postgres_cluster.subprocess.run") as mock_run:
-            postgres_cluster.stop(settings)
-
-            called_args = mock_run.call_args.args[0]
-            assert compare("in", "stop", called_args)
-            assert compare("in", str(settings.pg_data), called_args)
+    mock_socket.return_value.__enter__.return_value.settimeout.assert_called_once_with(0.5)
 
 
-class TestEnsureRunning:
-    """Test cases for ensure_running."""
+def test_find_port_owner_pid_valid_returns_listening_pid(mock_net_connections) -> None:
+    """Test the pid of the listener on the port is returned."""
+    mock_net_connections.return_value = [_listening(1, 10), _listening(5432, 1234)]
 
-    def test_ensurerunning_valid_initializes_when_missing(
-        self, settings: InternalDbSettings
-    ) -> None:
-        with (
-            patch(
-                "database.postgres_cluster.is_initialized", return_value=False
-            ),
-            patch("database.postgres_cluster.initdb") as mock_initdb,
-            patch("database.postgres_cluster.is_running", return_value=True),
-            patch("database.postgres_cluster.start") as mock_start,
-        ):
-            postgres_cluster.ensure_running(settings)
+    assert compare("eq", postgres_cluster._find_port_owner_pid(5432), 1234)  # noqa: SLF001
 
-            mock_initdb.assert_called_once_with(settings)
-            mock_start.assert_not_called()
 
-    def test_ensurerunning_valid_starts_when_not_running(
-        self, settings: InternalDbSettings
-    ) -> None:
-        with (
-            patch("database.postgres_cluster.is_initialized", return_value=True),
-            patch("database.postgres_cluster.initdb") as mock_initdb,
-            patch("database.postgres_cluster.is_running", return_value=False),
-            patch("database.postgres_cluster.start") as mock_start,
-        ):
-            postgres_cluster.ensure_running(settings)
+@pytest.mark.parametrize(
+    "connections",
+    [
+        pytest.param([], id="no-connection"),
+        pytest.param([_listening(1, 10)], id="other-port"),
+        pytest.param(
+            [SimpleNamespace(laddr=SimpleNamespace(port=5432), status=psutil.CONN_ESTABLISHED, pid=7)],
+            id="not-listening",
+        ),
+        pytest.param([SimpleNamespace(laddr=(), status=psutil.CONN_LISTEN, pid=7)], id="no-local-address"),
+    ],
+)
+def test_find_port_owner_pid_valid_returns_none_without_listener(mock_net_connections, connections) -> None:
+    """Test no pid is returned when nobody listens on the port."""
+    mock_net_connections.return_value = connections
 
-            mock_initdb.assert_not_called()
-            mock_start.assert_called_once_with(settings)
+    assert compare("is", postgres_cluster._find_port_owner_pid(5432), None)  # noqa: SLF001
 
-    def test_ensurerunning_valid_does_nothing_when_already_running(
-        self, settings: InternalDbSettings
-    ) -> None:
-        with (
-            patch("database.postgres_cluster.is_initialized", return_value=True),
-            patch("database.postgres_cluster.initdb") as mock_initdb,
-            patch("database.postgres_cluster.is_running", return_value=True),
-            patch("database.postgres_cluster.start") as mock_start,
-        ):
-            postgres_cluster.ensure_running(settings)
 
-            mock_initdb.assert_not_called()
-            mock_start.assert_not_called()
+@pytest.mark.parametrize("error", [psutil.AccessDenied, PermissionError])
+def test_find_port_owner_pid_valid_returns_none_when_listing_is_denied(mock_net_connections, error) -> None:
+    """Test a denied socket listing yields no pid."""
+    mock_net_connections.side_effect = error()
+
+    assert compare("is", postgres_cluster._find_port_owner_pid(5432), None)  # noqa: SLF001
+
+
+def test_start_valid_runs_pg_ctl_start(
+    mock_cluster_run, mock_cluster_is_running, mock_port_in_use, internal_settings
+) -> None:
+    """Test start runs pg_ctl start with the log, data directory and port."""
+    postgres_cluster.start(internal_settings)
+
+    mock_cluster_run.assert_called_once_with(
+        [
+            str(internal_settings.pg_bin / "pg_ctl"),
+            "start",
+            "-l",
+            str(internal_settings.log_path),
+            "-D",
+            str(internal_settings.pg_data),
+            "--silent",
+            "-w",
+            "-o",
+            "-p5432",
+        ],
+        check=False,
+    )
+
+
+def test_start_valid_creates_log_directory(
+    mock_cluster_run, mock_cluster_is_running, mock_port_in_use, internal_settings
+) -> None:
+    """Test the log directory is created."""
+    postgres_cluster.start(internal_settings)
+
+    assert compare("is", internal_settings.log_path.parent.is_dir(), True)  # noqa: FBT003
+
+
+def test_start_valid_includes_socket_dir_option_when_set(
+    mock_cluster_run, mock_cluster_is_running, mock_port_in_use, make_internal_settings, tmp_path
+) -> None:
+    """Test a socket directory adds the -k option."""
+    postgres_cluster.start(make_internal_settings(socket_dir=tmp_path / "run"))
+
+    assert compare("in", f"-k{tmp_path / 'run'}", mock_cluster_run.call_args.args[0])
+
+
+def test_start_valid_creates_socket_dir(
+    mock_cluster_run, mock_cluster_is_running, mock_port_in_use, make_internal_settings, tmp_path
+) -> None:
+    """Test the socket directory is created."""
+    postgres_cluster.start(make_internal_settings(socket_dir=tmp_path / "run"))
+
+    assert compare("is", (tmp_path / "run").is_dir(), True)  # noqa: FBT003
+
+
+def test_start_valid_returns_none_when_running_afterward(
+    mock_cluster_run, mock_cluster_is_running, mock_port_in_use, internal_settings
+) -> None:
+    """Test start succeeds silently when the server is up."""
+    assert compare("is", postgres_cluster.start(internal_settings), None)
+
+
+@pytest.mark.parametrize(("pid", "message"), [(1234, "PID 1234"), (None, "port 5432")])
+def test_start_invalid_raises_when_port_already_in_use(
+    mocker, mock_cluster_run, mock_port_in_use, internal_settings, pid, message
+) -> None:
+    """Test an occupied port raises PostgresClusterError naming the port or its owner."""
+    mock_port_in_use.return_value = True
+    mocker.patch("database.postgres_cluster._find_port_owner_pid", autospec=True, return_value=pid)
+
+    with pytest.raises(postgres_cluster.PostgresClusterError, match=message):
+        postgres_cluster.start(internal_settings)
+
+
+def test_start_invalid_does_not_run_pg_ctl_when_port_in_use(
+    mocker, mock_cluster_run, mock_port_in_use, internal_settings
+) -> None:
+    """Test pg_ctl is not run when the port is occupied."""
+    mock_port_in_use.return_value = True
+    mocker.patch("database.postgres_cluster._find_port_owner_pid", autospec=True, return_value=None)
+
+    with contextlib.suppress(postgres_cluster.PostgresClusterError):
+        postgres_cluster.start(internal_settings)
+
+    mock_cluster_run.assert_not_called()
+
+
+def test_start_invalid_includes_log_tail_when_not_running_afterward(
+    mock_cluster_run, mock_cluster_is_running, mock_port_in_use, internal_settings
+) -> None:
+    """Test a failed start raises PostgresClusterError with the server log tail."""
+    mock_cluster_is_running.return_value = False
+    internal_settings.log_path.parent.mkdir(parents=True)
+    internal_settings.log_path.write_text("FATAL:  lock file already exists\n")
+
+    with pytest.raises(postgres_cluster.PostgresClusterError, match="lock file already exists"):
+        postgres_cluster.start(internal_settings)
+
+
+def test_tail_log_valid_reports_missing_file(tmp_path) -> None:
+    """Test a missing log file is reported."""
+    log_path = tmp_path / "missing.log"
+
+    assert compare("eq", postgres_cluster._tail_log(log_path), f"(no log file found at {log_path})")  # noqa: SLF001
+
+
+def test_tail_log_valid_keeps_last_lines(tmp_path) -> None:
+    """Test only the last lines are kept, behind a header counting them."""
+    log_path = tmp_path / "pg.log"
+    log_path.write_text("l1\nl2\nl3\nl4\n")
+
+    assert compare(
+        "eq",
+        postgres_cluster._tail_log(log_path, max_lines=2),  # noqa: SLF001
+        f"--- last 2 line(s) of {log_path} ---\nl3\nl4",
+    )
+
+
+def test_tail_log_valid_counts_short_logs(tmp_path) -> None:
+    """Test the header counts the real number of lines of a short log."""
+    log_path = tmp_path / "pg.log"
+    log_path.write_text("l1\n")
+
+    assert compare(
+        "eq",
+        postgres_cluster._tail_log(log_path),  # noqa: SLF001
+        f"--- last 1 line(s) of {log_path} ---\nl1",
+    )
+
+
+def test_tail_log_valid_reports_unreadable_file(mocker, tmp_path) -> None:
+    """Test an unreadable log file is reported with the OS error."""
+    log_path = tmp_path / "pg.log"
+    log_path.write_text("l1\n")
+    mocker.patch.object(Path, "read_text", autospec=True, side_effect=OSError("denied"))
+
+    assert compare(
+        "eq",
+        postgres_cluster._tail_log(log_path),  # noqa: SLF001
+        f"(could not read log file {log_path}: denied)",
+    )
+
+
+def test_stop_valid_calls_pg_ctl_stop(mock_cluster_run, internal_settings) -> None:
+    """Test stop runs pg_ctl stop on the data directory."""
+    postgres_cluster.stop(internal_settings)
+
+    mock_cluster_run.assert_called_once_with(
+        [str(internal_settings.pg_bin / "pg_ctl"), "-D", str(internal_settings.pg_data), "--silent", "stop"],
+        check=False,
+    )
+
+
+def test_ensure_running_valid_initializes_when_missing(mock_ensure_steps, internal_settings) -> None:
+    """Test a missing cluster is initialized."""
+    mock_ensure_steps.is_initialized.return_value = False
+
+    postgres_cluster.ensure_running(internal_settings)
+
+    mock_ensure_steps.initdb.assert_called_once_with(internal_settings)
+
+
+def test_ensure_running_valid_does_not_initialize_existing_cluster(mock_ensure_steps, internal_settings) -> None:
+    """Test an existing cluster is not initialized again."""
+    postgres_cluster.ensure_running(internal_settings)
+
+    mock_ensure_steps.initdb.assert_not_called()
+
+
+def test_ensure_running_valid_starts_when_not_running(mock_ensure_steps, internal_settings) -> None:
+    """Test a stopped server is started."""
+    mock_ensure_steps.is_running.return_value = False
+
+    postgres_cluster.ensure_running(internal_settings)
+
+    mock_ensure_steps.start.assert_called_once_with(internal_settings)
+
+
+def test_ensure_running_valid_does_not_start_running_server(mock_ensure_steps, internal_settings) -> None:
+    """Test a running server is left alone."""
+    postgres_cluster.ensure_running(internal_settings)
+
+    mock_ensure_steps.start.assert_not_called()

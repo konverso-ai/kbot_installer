@@ -1,152 +1,161 @@
-"""Tests for HttpPrompter class."""
-
-from collections.abc import Iterator
-from unittest.mock import Mock, patch
+"""Tests for interactivity.http_prompter."""
 
 import pytest
 
 from interactivity.http_prompter import HttpPrompter
+from utils.utils_for_unit_tests import compare
 
 
-@pytest.fixture(autouse=True)
-def mock_print() -> Iterator[None]:
-    """Fixture to automatically mock print to prevent memory accumulation."""
-
-    # Use a simple function that does nothing - no storage, no accumulation
-    def _noop(*args: object, **kwargs: object) -> None:
-        """No-op function that discards all arguments immediately."""
-
-    with patch("builtins.print", _noop):
-        yield
-
-
-class TestHttpPrompterPromptHttpPorts:
-    """Test cases for HttpPrompter.prompt_http_ports."""
-
-    def test_prompt_http_ports_basic_installation(self) -> None:
-        """Test prompt_http_ports with basic installation."""
-        prompter = HttpPrompter()
-        config = {"http_interface": "localhost", "http_port": "8080"}
-        result = prompter.prompt_http_ports(config, basic_installation=True)
-        assert result["http_interface"] == "localhost"
-        assert result["http_port"] == "8080"
-
-    @patch("builtins.input", side_effect=["localhost", "n", ""])
-    def test_prompt_http_ports_interface_prompt(self, mock_input: Mock) -> None:
-        """Test prompt_http_ports prompts for interface."""
-        prompter = HttpPrompter()
-        config = {"http_interface": "*"}
-        result = prompter.prompt_http_ports(config, basic_installation=False)
-        # When http_port is None, HTTPS is always prompted (line 68)
-        # Empty input for ask_port will use default "8443"
-        assert result["http_interface"] == "localhost"
-        assert result["http_port"] is None
-        assert result["https_port"] == "8443"
-
-    @patch("builtins.input", side_effect=["localhost", "y", "8080", "n"])
-    def test_prompt_http_ports_http_only(self, mock_input: Mock) -> None:
-        """Test prompt_http_ports with HTTP only."""
-        prompter = HttpPrompter()
-        config = {"http_interface": "*"}
-        result = prompter.prompt_http_ports(config, basic_installation=False)
-        assert result["http_port"] == "8080"
-        assert result["https_port"] is None
-
-    @patch("builtins.input", side_effect=["localhost", "n", "y", "8443"])
-    def test_prompt_http_ports_https_only(self, mock_input: Mock) -> None:
-        """Test prompt_http_ports with HTTPS only."""
-        prompter = HttpPrompter()
-        config = {"http_interface": "*"}
-        result = prompter.prompt_http_ports(config, basic_installation=False)
-        assert result["http_port"] is None
-        assert result["https_port"] == "8443"
-
-    @patch("builtins.input", side_effect=["localhost", "y", "8080", "y", "8443"])
-    def test_prompt_http_ports_both(self, mock_input: Mock) -> None:
-        """Test prompt_http_ports with both HTTP and HTTPS."""
-        prompter = HttpPrompter()
-        config = {"http_interface": "*"}
-        result = prompter.prompt_http_ports(config, basic_installation=False)
-        assert result["http_port"] == "8080"
-        assert result["https_port"] == "8443"
-
-    @patch("builtins.input", side_effect=["*", "", "", "", ""])
-    def test_prompt_http_ports_uses_config_defaults(self, mock_input: Mock) -> None:
-        """Test prompt_http_ports uses config defaults."""
-        prompter = HttpPrompter()
-        config = {"http_interface": "*", "http_port": "8080", "https_port": "8443"}
-        result = prompter.prompt_http_ports(config, basic_installation=False)
-        # When defaults exist:
-        # - ask_input("*") returns "*" for interface
-        # - ask_yn("", "yes") returns True (empty becomes "yes")
-        # - ask_port("", "8080") returns "8080" (empty uses default)
-        # - ask_yn("", "yes") returns True
-        # - ask_port("", "8443") returns "8443" (empty uses default)
-        assert result["http_interface"] == "*"
-        assert result["http_port"] == "8080"
-        assert result["https_port"] == "8443"
+@pytest.mark.parametrize(
+    ("config", "kwargs", "expected"),
+    [
+        pytest.param({}, {}, {"http_interface": "*", "http_port": None, "https_port": None}, id="empty"),
+        pytest.param(
+            {"http_interface": "lo", "http_port": "80", "https_port": "443"},
+            {},
+            {"http_interface": "lo", "http_port": "80", "https_port": "443"},
+            id="from-config",
+        ),
+        pytest.param(
+            {"http_interface": "lo", "http_port": "80", "https_port": "443"},
+            {"http_interface": "eth", "http_port": "81", "https_port": "444"},
+            {"http_interface": "eth", "http_port": "81", "https_port": "444"},
+            id="arguments-win",
+        ),
+    ],
+)
+def test_prompthttpports_valid_basic_returns_values(http_prompter, config, kwargs, expected) -> None:
+    assert compare("eq", http_prompter.prompt_http_ports(config, basic_installation=True, **kwargs), expected)
 
 
-class TestHttpPrompterPromptHostname:
-    """Test cases for HttpPrompter.prompt_hostname."""
+def test_prompthttpports_valid_basic_does_not_ask(http_prompter) -> None:
+    http_prompter.prompt_http_ports({}, basic_installation=True)
+    http_prompter.ask_yn.assert_not_called()
 
-    @patch("builtins.input", return_value="")
-    def test_prompt_hostname_with_provided_hostname(self, mock_input: Mock) -> None:
-        """Test prompt_hostname with provided hostname."""
-        prompter = HttpPrompter()
-        config = {}
-        result = prompter.prompt_hostname(config, hostname="example.com")
-        assert result["hostname"] == "example.com"
-        # Should use default URL since kbot_external_root_url is not in config
-        assert result["kbot_external_root_url"] == "http://example.com"
 
-    @patch("builtins.input", return_value="example.com")
-    def test_prompt_hostname_from_config(self, mock_input: Mock) -> None:
-        """Test prompt_hostname uses config hostname."""
-        prompter = HttpPrompter()
-        config = {"hostname": "config.example.com"}
-        result = prompter.prompt_hostname(config)
-        assert result["hostname"] == "config.example.com"
+@pytest.mark.parametrize(
+    ("answers", "ports", "expected"),
+    [
+        pytest.param(
+            [True, True],
+            ["8080", "8443"],
+            {"http_interface": "localhost", "http_port": "8080", "https_port": "8443"},
+            id="http-and-https",
+        ),
+        pytest.param(
+            [False],
+            ["8443"],
+            {"http_interface": "localhost", "http_port": None, "https_port": "8443"},
+            id="https-only",
+        ),
+        pytest.param(
+            [True, False],
+            ["8080"],
+            {"http_interface": "localhost", "http_port": "8080", "https_port": None},
+            id="http-only",
+        ),
+    ],
+)
+def test_prompthttpports_valid_advanced_returns_choices(http_prompter, answers, ports, expected) -> None:
+    http_prompter.ask_input.return_value = "localhost"
+    http_prompter.ask_yn.side_effect = answers
+    http_prompter.ask_port.side_effect = ports
+    assert compare("eq", http_prompter.prompt_http_ports({}, basic_installation=False), expected)
 
-    @patch("builtins.input", return_value="example.com")
-    def test_prompt_hostname_no_config(self, mock_input: Mock) -> None:
-        """Test prompt_hostname prompts when no config."""
-        prompter = HttpPrompter()
-        config = {}
-        result = prompter.prompt_hostname(config)
-        assert result["hostname"] == "example.com"
 
-    @patch("builtins.input", return_value="https://external.example.com")
-    def test_prompt_hostname_external_url(self, mock_input: Mock) -> None:
-        """Test prompt_hostname prompts for external URL."""
-        prompter = HttpPrompter()
-        config = {"hostname": "example.com", "kbot_external_root_url": ""}
-        result = prompter.prompt_hostname(config, https_port="8443")
-        assert "kbot_external_root_url" in result
+def test_prompthttpports_valid_advanced_asks_the_interface(http_prompter) -> None:
+    http_prompter.ask_yn.return_value = False
+    http_prompter.ask_port.return_value = "8443"
+    http_prompter.prompt_http_ports({}, basic_installation=False)
+    http_prompter.ask_input.assert_called_once_with(
+        "Specify the network interface which web server should listen on [*]: ", "*"
+    )
 
-    @patch("builtins.input", return_value="")
-    def test_prompt_hostname_external_url_default_https(self, mock_input: Mock) -> None:
-        """Test prompt_hostname generates default URL with HTTPS."""
-        prompter = HttpPrompter()
-        config = {"hostname": "example.com", "kbot_external_root_url": ""}
-        result = prompter.prompt_hostname(config, https_port="8443")
-        assert result["kbot_external_root_url"] == "https://example.com"
 
-    @patch("builtins.input", return_value="")
-    def test_prompt_hostname_external_url_default_http(self, mock_input: Mock) -> None:
-        """Test prompt_hostname generates default URL with HTTP."""
-        prompter = HttpPrompter()
-        config = {"hostname": "example.com", "kbot_external_root_url": ""}
-        result = prompter.prompt_hostname(config, https_port=None)
-        assert result["kbot_external_root_url"] == "http://example.com"
+@pytest.mark.parametrize(
+    ("config", "default"),
+    [pytest.param({"http_port": "80"}, "yes", id="configured"), pytest.param({}, "no", id="not-configured")],
+)
+def test_prompthttpports_valid_advanced_http_question_default(http_prompter, config, default) -> None:
+    http_prompter.ask_yn.return_value = False
+    http_prompter.ask_port.return_value = "8443"
+    http_prompter.prompt_http_ports(config, basic_installation=False)
+    http_prompter.ask_yn.assert_any_call(f"Are you going to use HTTP port? [{default}]: ", default)
 
-    @patch("builtins.input", return_value="")
-    def test_prompt_hostname_uses_existing_url(self, mock_input: Mock) -> None:
-        """Test prompt_hostname uses existing URL from config."""
-        prompter = HttpPrompter()
-        config = {
-            "hostname": "example.com",
-            "kbot_external_root_url": "https://existing.example.com",
-        }
-        result = prompter.prompt_hostname(config)
-        assert result["kbot_external_root_url"] == "https://existing.example.com"
+
+def test_prompthttpports_valid_advanced_proposes_default_ports(http_prompter) -> None:
+    http_prompter.ask_yn.return_value = True
+    http_prompter.ask_port.side_effect = ["8080", "8443"]
+    http_prompter.prompt_http_ports({}, basic_installation=False)
+    http_prompter.ask_port.assert_any_call(
+        "Enter HTTPS port number for web server in range 1024..65535",
+        "8443",
+        "https",
+        http_port="8080",
+        https_port=None,
+    )
+
+
+def test_prompthttpports_valid_advanced_proposes_configured_port(http_prompter) -> None:
+    http_prompter.ask_yn.return_value = True
+    http_prompter.ask_port.side_effect = ["8081", "8443"]
+    http_prompter.prompt_http_ports({"http_port": "8081"}, basic_installation=False)
+    http_prompter.ask_port.assert_any_call(
+        "Enter HTTP port number for web server in range 1024..65535",
+        "8081",
+        "http",
+        http_port="8081",
+        https_port=None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "config", "expected"),
+    [
+        pytest.param({"hostname": "a"}, {}, "a", id="argument"),
+        pytest.param({}, {"hostname": "  h  "}, "h", id="config-stripped"),
+        pytest.param({"hostname": "a"}, {"hostname": "h"}, "a", id="argument-wins"),
+    ],
+)
+def test_prompthostname_valid_known_hostname_is_not_asked(http_prompter, kwargs, config, expected) -> None:
+    http_prompter.ask_input.return_value = "url"
+    assert compare("eq", http_prompter.prompt_hostname(config, **kwargs)["hostname"], expected)
+
+
+def test_prompthostname_valid_unknown_hostname_is_asked(http_prompter) -> None:
+    http_prompter.ask_input.side_effect = ["asked.example", "url"]
+    assert compare("eq", http_prompter.prompt_hostname({})["hostname"], "asked.example")
+
+
+def test_prompthostname_valid_unknown_hostname_asks_the_question(http_prompter) -> None:
+    http_prompter.ask_input.side_effect = ["asked.example", "url"]
+    http_prompter.prompt_hostname({})
+    http_prompter.ask_input.assert_any_call("Specify the current host name: ")
+
+
+@pytest.mark.parametrize(
+    ("config", "https_port", "default"),
+    [
+        pytest.param({}, None, "http://h", id="http-scheme"),
+        pytest.param({}, "8443", "https://h", id="https-scheme"),
+        pytest.param({"kbot_external_root_url": "https://server.domain.com"}, None, "http://h", id="placeholder-url"),
+        pytest.param({"kbot_external_root_url": "https://x.org"}, None, "https://x.org", id="configured-url"),
+    ],
+)
+def test_prompthostname_valid_url_question_default(http_prompter, config, https_port, default) -> None:
+    http_prompter.ask_input.return_value = "url"
+    http_prompter.prompt_hostname(config, hostname="h", https_port=https_port)
+    http_prompter.ask_input.assert_called_once_with(f"Specify the external URL of UI [{default}]: ", default)
+
+
+@pytest.mark.parametrize(
+    ("answer", "config", "expected"),
+    [
+        pytest.param("https://typed", {}, "https://typed", id="typed"),
+        pytest.param("", {"kbot_external_root_url": "https://x.org"}, "https://x.org", id="empty-keeps-configured"),
+        pytest.param("", {}, "http://h", id="empty-uses-default"),
+    ],
+)
+def test_prompthostname_valid_returns_external_url(http_prompter, answer, config, expected) -> None:
+    http_prompter.ask_input.return_value = answer
+    assert compare("eq", http_prompter.prompt_hostname(config, hostname="h")["kbot_external_root_url"], expected)

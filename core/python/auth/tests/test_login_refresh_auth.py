@@ -1,7 +1,5 @@
 """Tests for auth.login_refresh_auth module."""
 
-from unittest.mock import AsyncMock, MagicMock, patch
-
 import httpx
 import pytest
 from pydantic import SecretStr, ValidationError
@@ -9,105 +7,136 @@ from pydantic import SecretStr, ValidationError
 from auth.login_refresh_auth import LoginRefreshAuth
 from utils.utils_for_unit_tests import compare
 
+BASE_URL = "https://auth.example.com"
+
+
+@pytest.mark.asyncio
+async def test_login_valid_stores_access_token(mock_async_client_class) -> None:
+    auth = LoginRefreshAuth(username="user", password=SecretStr("pass"))
+    await auth._login(BASE_URL)
+    assert compare("eq", auth.secret.get_secret_value(), "access-token")
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "login_response, expected_secret, expected_refresh",
+    "token, expected",
     [
-        (
-            {"access_token": "access-token", "refresh_token": "refresh-token"},
-            "access-token",
-            "refresh-token",
-        ),
-        (
-            {"access_token": "access-only"},
-            "access-only",
-            None,
-        ),
+        pytest.param({"access_token": "a", "refresh_token": "r"}, "r", id="with-refresh"),
+        pytest.param({"access_token": "a"}, None, id="access-only"),
     ],
 )
-async def test_login_valid_stores_tokens(
-    login_response: dict[str, str],
-    expected_secret: str,
-    expected_refresh: str | None,
+async def test_login_valid_stores_refresh_token(
+    mock_async_client_class, mock_http_client, token: dict, expected: str | None
 ) -> None:
-    """Login should persist access and optional refresh tokens."""
+    mock_http_client.post.return_value = httpx.Response(
+        200, json=token, request=httpx.Request("POST", BASE_URL)
+    )
     auth = LoginRefreshAuth(username="user", password=SecretStr("pass"))
-    mock_response = MagicMock()
-    mock_response.json.return_value = login_response
-    mock_response.raise_for_status = MagicMock()
-    mock_client = AsyncMock()
-    mock_client.post = AsyncMock(return_value=mock_response)
-    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-    mock_client.__aexit__ = AsyncMock(return_value=None)
-
-    with patch("auth.login_refresh_auth.httpx.AsyncClient", return_value=mock_client):
-        await auth._login("https://auth.example.com")
-
-    assert compare("eq", auth.secret.get_secret_value(), expected_secret)
-    assert compare("eq", auth._refresh_token, expected_refresh)
+    await auth._login(BASE_URL)
+    assert compare("eq", auth._refresh_token, expected)
 
 
 @pytest.mark.asyncio
-async def test_refresh_valid_updates_access_token() -> None:
-    """Refresh should replace the access token when a refresh token exists."""
+async def test_login_valid_posts_credentials(mock_async_client_class, mock_http_client) -> None:
     auth = LoginRefreshAuth(username="user", password=SecretStr("pass"))
-    auth.secret = SecretStr("old-access")
-    auth._refresh_token = "refresh-token"
-    mock_response = MagicMock()
-    mock_response.json.return_value = {
-        "access_token": "new-access",
-        "refresh_token": "new-refresh",
-    }
-    mock_response.raise_for_status = MagicMock()
-    mock_client = AsyncMock()
-    mock_client.post = AsyncMock(return_value=mock_response)
+    await auth._login(BASE_URL)
+    mock_http_client.post.assert_awaited_once_with(
+        "login", data={"username": "user", "password": "pass"}
+    )
 
-    await auth._refresh(mock_client)
 
+@pytest.mark.asyncio
+async def test_login_valid_builds_client_with_base_url(mock_async_client_class) -> None:
+    auth = LoginRefreshAuth(username="user", password=SecretStr("pass"))
+    await auth._login(BASE_URL)
+    mock_async_client_class.assert_called_once_with(
+        base_url=BASE_URL, timeout=30, follow_redirects=True
+    )
+
+
+@pytest.mark.asyncio
+async def test_login_invalid_http_error_propagates(
+    mock_async_client_class, mock_http_client
+) -> None:
+    mock_http_client.post.return_value = httpx.Response(
+        401, request=httpx.Request("POST", BASE_URL)
+    )
+    auth = LoginRefreshAuth(username="user", password=SecretStr("pass"))
+    with pytest.raises(httpx.HTTPStatusError):
+        await auth._login(BASE_URL)
+
+
+@pytest.mark.asyncio
+async def test_refresh_valid_updates_access_token(make_login_auth, mock_http_client) -> None:
+    auth = make_login_auth()
+    await auth._refresh(mock_http_client)
     assert compare("eq", auth.secret.get_secret_value(), "new-access")
+
+
+@pytest.mark.asyncio
+async def test_refresh_valid_updates_refresh_token(make_login_auth, mock_http_client) -> None:
+    auth = make_login_auth()
+    await auth._refresh(mock_http_client)
     assert compare("eq", auth._refresh_token, "new-refresh")
 
 
 @pytest.mark.asyncio
-async def test_refresh_valid_skips_without_refresh_token() -> None:
-    """Refresh should be a no-op when no refresh token was stored."""
-    auth = LoginRefreshAuth(username="user", password=SecretStr("pass"))
-    auth.secret = SecretStr("unchanged")
-    mock_client = AsyncMock()
-
-    await auth._refresh(mock_client)
-
-    assert compare("eq", auth.secret.get_secret_value(), "unchanged")
-    assert compare("eq", mock_client.post.called, False)
+async def test_refresh_valid_posts_refresh_token(make_login_auth, mock_http_client) -> None:
+    auth = make_login_auth(refresh_token="old-refresh")  # noqa: S106
+    await auth._refresh(mock_http_client)
+    mock_http_client.post.assert_awaited_once_with(
+        "refresh", json={"refresh_token": "old-refresh"}
+    )
 
 
 @pytest.mark.asyncio
-async def test_refresh_valid_ignores_http_errors() -> None:
-    """Failed refresh should leave tokens unchanged."""
-    auth = LoginRefreshAuth(username="user", password=SecretStr("pass"))
-    auth.secret = SecretStr("old-access")
-    auth._refresh_token = "refresh-token"
-    mock_response = MagicMock()
-    mock_response.raise_for_status.side_effect = httpx.HTTPStatusError(
-        "unauthorized",
-        request=httpx.Request("POST", "https://auth.example.com/refresh"),
-        response=httpx.Response(401),
+async def test_refresh_valid_skips_without_refresh_token(
+    make_login_auth, mock_http_client
+) -> None:
+    auth = make_login_auth(refresh_token=None)
+    await auth._refresh(mock_http_client)
+    mock_http_client.post.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_refresh_valid_keeps_secret_without_refresh_token(
+    make_login_auth, mock_http_client
+) -> None:
+    auth = make_login_auth(secret="unchanged", refresh_token=None)  # noqa: S106
+    await auth._refresh(mock_http_client)
+    assert compare("eq", auth.secret.get_secret_value(), "unchanged")
+
+
+@pytest.mark.asyncio
+async def test_refresh_valid_ignores_http_error_keeps_secret(
+    make_login_auth, mock_http_client
+) -> None:
+    mock_http_client.post.return_value = httpx.Response(
+        401, request=httpx.Request("POST", BASE_URL)
     )
-    mock_client = AsyncMock()
-    mock_client.post = AsyncMock(return_value=mock_response)
-
-    await auth._refresh(mock_client)
-
+    auth = make_login_auth()
+    await auth._refresh(mock_http_client)
     assert compare("eq", auth.secret.get_secret_value(), "old-access")
-    assert compare("eq", auth._refresh_token, "refresh-token")
+
+
+@pytest.mark.asyncio
+async def test_refresh_valid_ignores_http_error_keeps_refresh_token(
+    make_login_auth, mock_http_client
+) -> None:
+    mock_http_client.post.return_value = httpx.Response(
+        401, request=httpx.Request("POST", BASE_URL)
+    )
+    auth = make_login_auth()
+    await auth._refresh(mock_http_client)
+    assert compare("eq", auth._refresh_token, "old-refresh")
 
 
 @pytest.mark.parametrize(
     "params, expected",
     [
-        ({"username": "", "password": SecretStr("pass")}, ValidationError),
-        ({"username": "user"}, ValidationError),
+        pytest.param({"username": "", "password": SecretStr("pass")}, ValidationError, id="empty-username"),
+        pytest.param({"username": "user"}, ValidationError, id="missing-password"),
+        pytest.param({"username": "user", "password": SecretStr("")}, ValidationError, id="empty-password"),
     ],
 )
 def test_loginrefreshauth_invalid_rejects_bad_input(
