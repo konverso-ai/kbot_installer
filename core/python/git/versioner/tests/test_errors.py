@@ -2,25 +2,44 @@
 
 import pytest
 
-from git.versioner.errors import VersionerError
+from git.versioner import errors
+from git.versioner.errors import MergeConflictError, VersionerError
+from utils.utils_for_unit_tests import compare
 
 
-class TestVersionerError:
-    """Test cases for VersionerError."""
+@pytest.mark.parametrize(
+    "child, parent",
+    [
+        (errors.VersionerError, Exception),
+        (errors.RepositoryNotFoundError, errors.VersionerError),
+        (errors.NoSuchRepositoryPathError, errors.RepositoryNotFoundError),
+        (errors.NotAGitRepositoryError, errors.RepositoryNotFoundError),
+        (errors.BranchNotFoundError, errors.VersionerError),
+        (errors.RemoteNotFoundError, errors.VersionerError),
+        (errors.DetachedHeadError, errors.VersionerError),
+        (errors.MergeConflictError, errors.VersionerError),
+    ],
+)
+def test_errors_valid_hierarchy(child: type, parent: type) -> None:
+    assert compare("eq", issubclass(child, parent), True)
 
-    def test_inherits_from_exception(self) -> None:
-        """Test that VersionerError inherits from Exception."""
-        assert issubclass(VersionerError, Exception)
 
-    def test_can_be_raised(self) -> None:
-        """Test that VersionerError can be raised."""
-        error_message = "Test error"
-        with pytest.raises(VersionerError):
-            raise VersionerError(error_message)
+def test_versionererror_invalid_raised_with_message() -> None:
+    with pytest.raises(VersionerError, match="boom"):
+        raise VersionerError("boom")
 
-    def test_can_be_raised_with_message(self) -> None:
-        """Test that VersionerError can be raised with a message."""
-        message = "Test error message"
-        with pytest.raises(VersionerError) as exc_info:
-            raise VersionerError(message)
-        assert str(exc_info.value) == message
+
+@pytest.mark.parametrize(
+    "conflicts, expected",
+    [
+        (None, []),
+        (["a.txt", "b.txt"], ["a.txt", "b.txt"]),
+    ],
+)
+def test_mergeconflicterror_valid_records_conflicts(conflicts: list | None, expected: list) -> None:
+    assert compare("eq", MergeConflictError("msg", conflicts).conflicts, expected)
+
+
+def test_mergeconflicterror_invalid_raised_with_message() -> None:
+    with pytest.raises(MergeConflictError, match="conflict"):
+        raise MergeConflictError("conflict", ["a"])

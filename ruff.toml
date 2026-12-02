@@ -148,6 +148,7 @@ known-first-party = [
     "installable",
     "installer_support",
     "interactivity",
+    "kbot_testing",
     "publisher",
     "security",
     "service",
