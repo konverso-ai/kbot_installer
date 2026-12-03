@@ -332,6 +332,27 @@ def restore_kbot_singleton() -> dict[str, int]:
     filters.update(original_filters)
 
 
+@pytest.fixture
+def active_span() -> tuple[str, str]:
+    """A fixed OpenTelemetry span made current for the test; yields its (trace_id, span_id) as hex.
+
+    Replaces: nothing (uses the real opentelemetry-api context; skipped when it is not installed).
+    Kind: data.
+    Behaviour: `opentelemetry.trace.get_current_span()` returns a valid non-recording span until teardown.
+    Not exercised: the SDK (tracer provider, exporters); kbot tracing init.
+    Scope: function (the current context is detached at teardown).
+    """
+    otel_trace = pytest.importorskip("opentelemetry.trace")
+    ctx = otel_trace.SpanContext(
+        trace_id=0x0AF7651916CD43DD8448EB211C80319C,
+        span_id=0x00F067AA0BA902B7,
+        is_remote=False,
+        trace_flags=otel_trace.TraceFlags(1),
+    )
+    with otel_trace.use_span(otel_trace.NonRecordingSpan(ctx)):
+        yield "0af7651916cd43dd8448eb211c80319c", "00f067aa0ba902b7"
+
+
 # --- work_in_progress ---
 
 
