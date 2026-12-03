@@ -495,7 +495,7 @@ class KbotFormatter(logging.Formatter):
         if not hasattr(record, "package"):
             record.package = record.name
         trace_id = getattr(record, "trace_id", None)
-        record.trace = f" - trace_id={trace_id} span_id={record.span_id}" if trace_id else ""
+        record.trace = f" - trace_id={trace_id} span_id={getattr(record, 'span_id', '')}" if trace_id else ""
         return super().format(record)
 
 
