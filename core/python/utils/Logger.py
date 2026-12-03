@@ -70,6 +70,10 @@ _srcfile = os.path.normcase(normalize_level.__code__.co_filename)
 class KbotLogger(logging.Logger):
     """Logger for Kbot."""
 
+    # `opentelemetry.trace`, set by kbot's `utils.tracing.init()` while kbot tracing is on: records then carry the
+    # current span's ids. Never imported here (other libraries load it whether or not kbot traces).
+    otel_trace: Any = None
+
     def __init__(self, name: str, level: int = logging.NOTSET) -> None:
         """Initialize the logger with empty package filters and registries.
 
@@ -161,8 +165,7 @@ class KbotLogger(logging.Logger):
 
         merged_extra = dict(extra or {})
         merged_extra["package"] = package
-        # Loaded only when kbot tracing was initialised; never imported here.
-        otel_trace = sys.modules.get("opentelemetry.trace")
+        otel_trace = self.otel_trace
         if otel_trace is not None:
             ctx = otel_trace.get_current_span().get_span_context()
             if ctx.is_valid:

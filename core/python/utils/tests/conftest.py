@@ -353,6 +353,22 @@ def active_span() -> tuple[str, str]:
         yield "0af7651916cd43dd8448eb211c80319c", "00f067aa0ba902b7"
 
 
+@pytest.fixture
+def kbot_tracing_on(monkeypatch: pytest.MonkeyPatch, active_span: tuple[str, str]) -> tuple[str, str]:
+    """Kbot tracing on, as kbot's `utils.tracing.init()` leaves the logger; yields `active_span`'s ids.
+
+    Replaces: `KbotLogger.otel_trace` (restored at teardown).
+    Kind: data.
+    Behaviour: `KbotLogger.otel_trace` is the real `opentelemetry.trace` module, with `active_span` current.
+    Not exercised: kbot's tracing module itself.
+    Scope: function.
+    """
+    from utils.Logger import KbotLogger
+
+    monkeypatch.setattr(KbotLogger, "otel_trace", sys.modules["opentelemetry.trace"], raising=False)
+    return active_span
+
+
 # --- work_in_progress ---
 
 
