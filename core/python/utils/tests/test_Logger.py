@@ -643,6 +643,32 @@ def test_datadogformatter_valid_format_injects_timestamp(mocker, make_log_record
     assert compare("eq", payload["timestamp"], "2026-01-01T00:00:00.000000Z")
 
 
+# --- trace ids (active OpenTelemetry span) ---
+
+
+def test_log_valid_json_carries_trace_ids_inside_span(fake_kbot_logger, fake_recording_handler, active_span) -> None:
+    fake_kbot_logger.info("hello")
+
+    payload = json.loads(DataDogFormatter().format(fake_recording_handler.records[0]))
+
+    assert compare("eq", (payload["trace_id"], payload["span_id"]), active_span)
+
+
+def test_log_valid_text_carries_trace_ids_inside_span(fake_kbot_logger, fake_recording_handler, active_span) -> None:
+    fake_kbot_logger.info("hello")
+
+    formatted = KbotFormatter().format(fake_recording_handler.records[0])
+
+    assert compare("in", f" - trace_id={active_span[0]} span_id={active_span[1]} - hello", formatted)
+
+
+@pytest.mark.parametrize("formatter", [KbotFormatter, DataDogFormatter])
+def test_log_valid_omits_ids_outside_span(fake_kbot_logger, fake_recording_handler, formatter) -> None:
+    fake_kbot_logger.info("hello")
+
+    assert compare("not_in", "trace_id", formatter().format(fake_recording_handler.records[0]))
+
+
 # --- module-level singleton and runtime helpers ---
 
 
