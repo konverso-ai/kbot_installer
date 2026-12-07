@@ -24,8 +24,6 @@ from cli.tests.integration.bdd.fakes import FakeDb, FakeGitRemotes, FakeProcesse
 # Console scripts of pyproject.toml [project.scripts]; kbot-installer goes through main() for its error handling.
 CONSOLE_SCRIPTS: dict[str, Callable[[], object]] = {
     "kbot-installer": cli.__main__.main,
-    "kbot-load": lambda: commands.load(standalone_mode=True),
-    "kbot-learn": lambda: commands.learn(standalone_mode=True),
     "kbot-set-admin-password": lambda: commands.set_admin_password_command(standalone_mode=True),
 }
 
