@@ -7,63 +7,40 @@ from utils.utils_for_unit_tests import compare
 
 
 @pytest.mark.parametrize(
-    "env, expected_missing",
+    ("kwargs", "expected"),
     [
-        ({}, ["NEXUS_USERNAME", "NEXUS_PASSWORD"]),
-        (
-            {"NEXUS_USERNAME": "user", "NEXUS_PASSWORD": "password"},
-            [],
-        ),
-        ({"NEXUS_USERNAME": "user"}, ["NEXUS_PASSWORD"]),
-        ({"NEXUS_PASSWORD": "password"}, ["NEXUS_USERNAME"]),
+        pytest.param({}, ["NEXUS_USERNAME", "NEXUS_PASSWORD"], id="none"),
+        pytest.param({"NEXUS_USERNAME": "u"}, ["NEXUS_PASSWORD"], id="username-only"),
+        pytest.param({"NEXUS_PASSWORD": "p"}, ["NEXUS_USERNAME"], id="password-only"),
+        pytest.param({"NEXUS_USERNAME": "u", "NEXUS_PASSWORD": "p"}, [], id="both"),
     ],
 )
-def test_missingenvvars_valid_reports_gaps(
-    monkeypatch: pytest.MonkeyPatch,
-    env: dict[str, str],
-    expected_missing: list[str],
-) -> None:
-    """Test missing_env_vars reports NEXUS_USERNAME/NEXUS_PASSWORD gaps."""
-    for key in ("NEXUS_USERNAME", "NEXUS_USER", "NEXUS_PASSWORD"):
-        monkeypatch.delenv(key, raising=False)
-    for key, value in env.items():
-        monkeypatch.setenv(key, value)
-
-    creds = NexusCredentials()
-    assert compare("eq", creds.missing_env_vars(), expected_missing)
+def test_missingenvvars_valid_lists_unset_variables(kwargs: dict[str, str], expected: list[str]) -> None:
+    """Test missing_env_vars lists the unset variables."""
+    assert compare("eq", NexusCredentials(**kwargs).missing_env_vars(), expected)
 
 
-def test_username_valid_reads_nexus_user_alias(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Test username can also be read from the NEXUS_USER alias."""
-    monkeypatch.delenv("NEXUS_USERNAME", raising=False)
-    monkeypatch.setenv("NEXUS_USER", "user")
-
-    creds = NexusCredentials()
-    assert compare("eq", creds.username, "user")
-
-
-def test_authkwargs_valid_returns_username_and_password(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Test auth_kwargs returns username/password when both are set."""
-    monkeypatch.setenv("NEXUS_USERNAME", "user")
-    monkeypatch.setenv("NEXUS_PASSWORD", "password")
-
-    creds = NexusCredentials()
-    assert compare(
-        "eq",
-        creds.auth_kwargs(),
-        {"username": "user", "password": "password"},
-    )
+@pytest.mark.parametrize(
+    ("kwargs", "expected"),
+    [
+        pytest.param({}, {}, id="none"),
+        pytest.param({"NEXUS_USERNAME": "u"}, {}, id="username-only"),
+        pytest.param({"NEXUS_PASSWORD": "p"}, {}, id="password-only"),
+        pytest.param(
+            {"NEXUS_USERNAME": "u", "NEXUS_PASSWORD": "p"},
+            {"username": "u", "password": "p"},
+            id="both",
+        ),
+    ],
+)
+def test_authkwargs_valid_requires_both_fields(kwargs: dict[str, str], expected: dict[str, object]) -> None:
+    """Test auth_kwargs is empty unless username and password are set."""
+    assert compare("eq", NexusCredentials(**kwargs).auth_kwargs(), expected)
 
 
-def test_authkwargs_invalid_returns_empty_when_missing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Test auth_kwargs returns an empty dict when credentials are incomplete."""
-    monkeypatch.delenv("NEXUS_USERNAME", raising=False)
-    monkeypatch.delenv("NEXUS_USER", raising=False)
-    monkeypatch.delenv("NEXUS_PASSWORD", raising=False)
+@pytest.mark.parametrize("variable", ["NEXUS_USERNAME", "NEXUS_USER"])
+def test_username_valid_read_from_env_aliases(monkeypatch: pytest.MonkeyPatch, variable: str) -> None:
+    """Test the username is read from either environment alias."""
+    monkeypatch.setenv(variable, "env-user")
 
-    creds = NexusCredentials()
-    assert compare("eq", creds.auth_kwargs(), {})
+    assert compare("eq", NexusCredentials().username, "env-user")
