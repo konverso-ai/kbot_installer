@@ -60,6 +60,17 @@ def table_rows(env: Environment) -> list[list[str]]:
     return [row for row in rows if row[2:3] != ["⏳ In progress"]]
 
 
+def matching(env: Environment, pattern: str) -> list[Path]:
+    """Return the paths matching a step path whose ``<placeholder>`` parts stand for a timestamp or anything."""
+    parts = re.split(r"<(\w+)>", pattern)
+    regex = "".join(
+        re.escape(p) if i % 2 == 0 else (r"\d{8}_\d{6}" if p in {"timestamp", "YYYYMMDD_HHMMSS"} else ".*")
+        for i, p in enumerate(parts)
+    )
+    root = env.path(parts[0].rsplit("/", 1)[0])
+    return [p for p in root.rglob("*") if re.fullmatch(regex, env.sanitize(str(p)))]
+
+
 # Given: environment
 
 
@@ -468,6 +479,26 @@ def commands_in_order(env: Environment, datatable: list[list[str]]) -> None:
         found = next((i for i in range(position, len(lines)) if lines[i].startswith(expected)), None)
         assert found is not None, f"{expected!r} not run after call {position}:\n" + "\n".join(lines)
         position = found + 1
+
+
+@then(step('no command starting with "{argv}" ran'))
+def command_not_ran(env: Environment, argv: str) -> None:
+    """Check no process was run whose command line starts with argv."""
+    lines = [" ".join(call) for call in env.procs.calls]
+    assert not [line for line in lines if line.startswith(argv)], "\n".join(lines)
+
+
+@then(step('a directory matching "{pattern}" exists'))
+def directory_matches(env: Environment, pattern: str) -> None:
+    """Check one directory matches the path (``<timestamp>`` stands for the time of the run)."""
+    found = [p for p in matching(env, pattern) if p.is_dir()]
+    assert len(found) == 1, found
+
+
+@then(step('no directory matches "{pattern}"'))
+def no_directory_matches(env: Environment, pattern: str) -> None:
+    """Check no directory matches the path (``<anything>`` stands for any text)."""
+    assert [p for p in matching(env, pattern) if p.is_dir()] == []
 
 
 @then(step('the warning "{text}" is logged'))

@@ -378,3 +378,111 @@ Feature: KBOT-INST-04 Release upgrade
     And the error output contains "The database backup is '/tmp/b.sql' (restore it with 'bin/restore_db.sh')."
     And no command starting with "/home/kbot/dev/work/bin/kbot.sh restart" ran
     And the exit code is 1
+
+  @since-2026.01 @AC-KBOT-INST-04-26 @BR-47 @BR-48 @BR-49 @BR-50 @BR-51
+  Scenario: Upgrade a kbot 2025.03 installation through a dump, a new installation and a restore (BR-47, BR-48, BR-49, BR-50, BR-51)
+    Given the environment variable PG_DIR is "/opt/pg16"
+    And the description.xml of the product "kbot" in "/home/kbot/dev/installer" has the version "2025.03"
+    And the installer directory "/home/kbot/dev/installer" holds the product "site-qa" of type "site" with parents "site-konverso"
+    And the file "/home/kbot/dev/installer/site-qa/conf/kbot.conf" contains "hostname = qa.example.com"
+    And a kbot workarea exists in "/home/kbot/dev/work" with an internal database of PostgreSQL 14
+    And the database "kbot_db" has tables
+    And the file "/home/kbot/dev/work/var/storage/x.pdf" contains "indexed file"
+    When the operator runs "kbot-installer upgrade -p site-qa -v 2026.01 --no-load -y"
+    Then the output contains "Upgrading kbot 2025.03 to 2026.01: '/home/kbot/dev/installer' is moved to '/home/kbot/dev/installer.2025.03' and installed again, '/home/kbot/dev/work' is laid out again (its 'var/' directory is kept), and the database is restored from '/home/kbot/dev/backup_"
+    And no question is asked
+    And the database is dumped to "/home/kbot/dev/backup_<YYYYMMDD_HHMMSS>.sql"
+    And the file "/home/kbot/dev/installer.2025.03/kbot/description.json" contains "c0ffee2503"
+    And the file "/home/kbot/dev/installer/kbot/description.json" contains "c0ffee0003"
+    And the file "/home/kbot/dev/installer/site-konverso/description.json" contains "c0ffee0001"
+    And the file "/home/kbot/dev/installer/site-qa/conf/kbot.conf" contains "hostname = qa.example.com"
+    And the file "/home/kbot/dev/installer/site-qa/conf/kbot.json" contains "{}"
+    And the file "/home/kbot/dev/work/var/storage/x.pdf" contains "indexed file"
+    And the file "/home/kbot/dev/work/var/products.json" contains "site-qa"
+    And a directory matching "/home/kbot/dev/work/var/db_pg14_<timestamp>" exists
+    And the file "/home/kbot/dev/work/var/db/PG_VERSION" contains "16"
+    And the database "kbot_db" has the table "existing_data"
+    And the command ran, in order:
+      | command                                                                                                                                       |
+      | /home/kbot/dev/work/bin/pg.sh start                                                                                                           |
+      | /home/kbot/dev/work/bin/dump_db.sh -f /home/kbot/dev/backup_                                                                                  |
+      | /home/kbot/dev/work/bin/kbot.sh stop                                                                                                          |
+      | /home/kbot/dev/work/bin/python.sh /home/kbot/dev/work/core/python/tools/extract_settings.py --installer-root /home/kbot/dev/installer site-qa |
+      | /opt/pg16/bin/psql -v ON_ERROR_STOP=1 -q -h localhost -p 5432 -U kbot_db_user -d kbot_db -f /home/kbot/dev/backup_                            |
+      | /home/kbot/dev/work/bin/upgrade_db.sh                                                                                                         |
+      | /home/kbot/dev/work/bin/upgrade_patch.sh                                                                                                      |
+      | /home/kbot/dev/work/bin/python.sh -c                                                                                                          |
+      | /home/kbot/dev/work/bin/kbot.sh restart                                                                                                       |
+    And no command starting with "/home/kbot/dev/work/bin/kbot.sh load" ran
+    And the output ends with "Upgrade completed successfully."
+    And the exit code is 0
+
+  @since-2026.01 @AC-KBOT-INST-04-27 @BR-52
+  Scenario Outline: Options that cannot upgrade a kbot 2025.03 installation are refused (BR-52, error)
+    Given the environment variable PG_DIR is "/opt/pg16"
+    And the description.xml of the product "kbot" in "/home/kbot/dev/installer" has the version "2025.03"
+    When the operator runs "kbot-installer upgrade <options> -y"
+    Then the output contains "<message>"
+    And the directory "/home/kbot/dev/installer.2025.03" does not exist
+    And the file "/home/kbot/dev/installer/kbot/description.json" contains "c0ffee2503"
+    And no process is run
+    And the exit code is 2
+
+    Examples:
+      | options                                                                  | message                                                                                                                                    |
+      | -b ev-basic-2026.01.0003                                                 | '-b/--bundle' is not supported when upgrading kbot 2025.03: give '-p/--product' and '-v/--version'.                                        |
+      | -p site-konverso -v 2026.01 -B KB-1                                      | '-B/--branch' is not supported when upgrading kbot 2025.03: every product is downloaded again.                                             |
+      | -p site-konverso                                                         | Options '-p/--product' and '-v/--version' are required to upgrade kbot 2025.03.                                                            |
+      | -p site-konverso -v 2025.03                                              | Upgrading kbot 2025.03 requires version 2026.01 or later, not '2025.03'.                                                                   |
+      | -p site-konverso -v 2026.01 --no-backup                                  | '--no-backup' requires '--from-dump' when upgrading kbot 2025.03: the database is restored from a dump.                                    |
+      | -p site-missing -v 2026.01                                               | Product 'site-missing' is not installed in '/home/kbot/dev/installer'.                                                                     |
+      | -p site-konverso -v 2026.01 --backup-file /home/kbot/dev/work/var/b.sql  | Backup file '/home/kbot/dev/work/var/b.sql' must be outside '/home/kbot/dev/installer' and '/home/kbot/dev/work', which are moved and cleared. |
+
+  @since-2026.01 @AC-KBOT-INST-04-28 @BR-53
+  Scenario: Upgrade a kbot 2025.03 installation from a given dump (BR-53)
+    Given the environment variable PG_DIR is "/opt/pg16"
+    And the description.xml of the product "kbot" in "/home/kbot/dev/installer" has the version "2025.03"
+    And the file "/home/kbot/dump.sql" contains "CREATE TABLE restored_data (id int);"
+    When the operator runs "kbot-installer upgrade -p site-konverso -v 2026.01 --from-dump /home/kbot/dump.sql -y"
+    Then the output contains "Restoring the database from '/home/kbot/dump.sql'..."
+    And the command did not run "dump_db.sh"
+    And the database "kbot_db" has the table "restored_data"
+    And the command ran, in order:
+      | command                                    |
+      | /home/kbot/dev/work/bin/upgrade_patch.sh   |
+      | /home/kbot/dev/work/bin/kbot.sh load       |
+      | /home/kbot/dev/work/bin/kbot.sh restart    |
+    And the output ends with "Upgrade completed successfully."
+    And the exit code is 0
+
+  @since-2026.01 @AC-KBOT-INST-04-29 @BR-54
+  Scenario: --no-load records the products versions instead of loading the data (BR-54)
+    When the operator runs "kbot-installer upgrade -p site-konverso -v 2026.01 --no-load -y"
+    Then the command ran, in order:
+      | command                                    |
+      | /home/kbot/dev/work/bin/upgrade_patch.sh   |
+      | /home/kbot/dev/work/bin/python.sh -c       |
+      | /home/kbot/dev/work/bin/kbot.sh restart    |
+    And no command starting with "/home/kbot/dev/work/bin/kbot.sh load" ran
+    And the output ends with "Upgrade completed successfully."
+    And the exit code is 0
+
+  @since-2026.01 @AC-KBOT-INST-04-30 @BR-55
+  Scenario: --from-dump restores the database instead of backing it up (BR-55)
+    Given a kbot workarea exists in "/home/kbot/dev/work" with an internal database of PostgreSQL 16
+    And the installer directory "/home/kbot/dev/installer" holds a 3rdparty with Python "3.12.13" and PostgreSQL "16.10"
+    And the file "/home/kbot/dump.sql" contains "CREATE TABLE restored_data (id int);"
+    When the operator runs "kbot-installer upgrade -p site-konverso -v 2026.01 --from-dump /home/kbot/dump.sql -y"
+    Then the command did not run "dump_db.sh"
+    And the output contains "Restoring the database from '/home/kbot/dump.sql' (previous data directory moved to '/home/kbot/dev/work/var/db_pg16_"
+    And a directory matching "/home/kbot/dev/work/var/db_pg16_<timestamp>" exists
+    And the database "kbot_db" has the table "restored_data"
+    And the exit code is 0
+
+  @since-2026.01 @AC-KBOT-INST-04-31 @BR-56
+  Scenario: --from-dump cannot be combined with the backup options (BR-56, error)
+    Given the file "/home/kbot/dump.sql" contains "CREATE TABLE restored_data (id int);"
+    When the operator runs "kbot-installer upgrade -p site-konverso -v 2026.01 --from-dump /home/kbot/dump.sql --backup-file /tmp/b.sql -y"
+    Then the output contains "Option '--from-dump' cannot be combined with '--backup-file' or '--no-backup'."
+    And no process is run
+    And the exit code is 2
