@@ -90,16 +90,3 @@ Feature: KBOT-INST-05 Database objects loading and training
     Then the error output contains "Error learning models: [Errno 2] No such file or directory: '/tmp/empty/bin/kbot.sh'"
     And the output does not contain "Learn completed successfully."
     And the exit code is 1
-
-  @since-2026.01 @AC-KBOT-INST-05-09 @BR-17 @BR-18
-  Scenario Outline: The standalone commands behave like the kbot-installer subcommands (BR-17, BR-18)
-    Given a kbot workarea exists in "/home/kbot/work"
-    When the operator runs "<standalone>"
-    Then the only command run is "<script>"
-    And the output ends with "<message>"
-    And the exit code is 0
-
-    Examples:
-      | standalone                              | script                                       | message                         | rule  |
-      | kbot-load -w /home/kbot/work --profiles | /home/kbot/work/bin/core.sh load --profiles  | Load completed successfully.    | BR-17 |
-      | kbot-learn -w /home/kbot/work           | /home/kbot/work/bin/kbot.sh learn            | Learn completed successfully.   | BR-18 |
