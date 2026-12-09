@@ -388,7 +388,7 @@ Feature: KBOT-INST-04 Release upgrade
     And a kbot workarea exists in "/home/kbot/dev/work" with an internal database of PostgreSQL 14
     And the database "kbot_db" has tables
     And the file "/home/kbot/dev/work/var/storage/x.pdf" contains "indexed file"
-    When the operator runs "kbot-installer upgrade -p site-qa -v 2026.01 --no-load -y"
+    When the operator runs "kbot-installer upgrade -p site-qa -v 2026.01 -y"
     Then the output contains "Upgrading kbot 2025.03 to 2026.01: '/home/kbot/dev/installer' is moved to '/home/kbot/dev/installer.2025.03' and installed again, '/home/kbot/dev/work' is laid out again (its 'var/' directory is kept), and the database is restored from '/home/kbot/dev/backup_"
     And no question is asked
     And the database is dumped to "/home/kbot/dev/backup_<YYYYMMDD_HHMMSS>.sql"
@@ -450,8 +450,9 @@ Feature: KBOT-INST-04 Release upgrade
     And the command ran, in order:
       | command                                    |
       | /home/kbot/dev/work/bin/upgrade_patch.sh   |
-      | /home/kbot/dev/work/bin/kbot.sh load       |
+      | /home/kbot/dev/work/bin/python.sh -c       |
       | /home/kbot/dev/work/bin/kbot.sh restart    |
+    And no command starting with "/home/kbot/dev/work/bin/kbot.sh load" ran
     And the output ends with "Upgrade completed successfully."
     And the exit code is 0
 

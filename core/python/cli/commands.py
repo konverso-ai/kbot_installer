@@ -1129,7 +1129,10 @@ def update(
     "--no-load",
     is_flag=True,
     default=False,
-    help="Do not run 'kbot.sh load' after the database upgrade; only the installed products versions are recorded.",
+    help=(
+        "Do not run 'kbot.sh load' after the database upgrade; only the installed products versions are recorded. "
+        "An upgrade from a kbot older than 2026.01 never runs it."
+    ),
 )
 @click.option(
     "--from-dump",
@@ -1236,8 +1239,10 @@ def upgrade(
        '-v' (download, workarea, python requirements), converting the copied
        sites' 'conf/kbot.conf' to the 'conf/kbot.json' kbot reads from 2026.01 on.
     5. Restore the dump into a new database ('var/db' is kept as
-       'var/db_pg<old major>_<timestamp>'), upgrade it as in step 7 above,
-       then restart kbot.
+       'var/db_pg<old major>_<timestamp>'), upgrade it ('upgrade_db.sh', then
+       'upgrade_patch.sh'), record the products versions without running
+       'kbot.sh load' (the dump holds the objects), run 'kbot.sh learn' with
+       --with-learn, then restart kbot.
 
     \b
     Examples:
@@ -1274,7 +1279,6 @@ def upgrade(
             db_user=db_user,
             db_password=db_password,
             db_name=db_name,
-            with_load=not no_load,
             with_learn=with_learn,
             skip_python_requirements=skip_python_requirements,
             yes=yes,
@@ -1389,7 +1393,6 @@ def _upgrade_legacy(
     db_user: str,
     db_password: str,
     db_name: str,
-    with_load: bool,
     with_learn: bool,
     skip_python_requirements: bool,
     yes: bool,
@@ -1419,7 +1422,6 @@ def _upgrade_legacy(
         db_user: Postgres user.
         db_password: Postgres password.
         db_name: Postgres database name.
-        with_load: Whether to run 'kbot.sh load' after the database upgrade.
         with_learn: Whether to run 'kbot.sh learn'.
         skip_python_requirements: Whether to skip installing the products' python requirements.
         yes: Whether to skip the confirmation and the backup file prompt.
@@ -1504,7 +1506,7 @@ def _upgrade_legacy(
             db_name=db_name,
             no_db_password=False,
             skip_python_requirements=skip_python_requirements,
-            with_load=with_load,
+            with_load=False,
             with_learn=with_learn,
             admin_password=None,
             show_admin_password=False,
