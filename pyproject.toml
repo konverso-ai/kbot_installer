@@ -32,8 +32,7 @@ dependencies = [
 
 [project.scripts]
 kbot-installer = "cli.__main__:main"
-kbot-load = "cli.commands:load"
-kbot-learn = "cli.commands:learn"
+# KB-24309: no kbot-load / kbot-learn here: kbot owns them in the shared container venv (`kbot-installer load|learn`)
 kbot-set-admin-password = "cli.commands:set_admin_password_command"
 tries = "tools.tries:main"
 
