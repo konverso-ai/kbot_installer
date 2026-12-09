@@ -1517,7 +1517,7 @@ class TestUninstallCommand:
     def test_uninstall_backs_up_stops_destroys_and_removes_workarea_in_order(
         self, mock_run_kbot_command, mock_create_database, tmp_path
     ) -> None:
-        """'--backup-file ~' backs up into '~', then stops kbot, destroys the database, and removes the workarea."""
+        """'--all --backup-file ~' backs up into '~', then stops kbot, destroys the database, and removes the workarea."""
         workarea_dir = self._make_workarea(tmp_path)
         mock_create_database.return_value.backup.return_value = True
         manager = MagicMock()
@@ -1526,7 +1526,7 @@ class TestUninstallCommand:
         manager.attach_mock(mock_create_database.return_value.destroy, "destroy")
 
         result = self.runner.invoke(
-            cli, ["uninstall", "--workarea-dir", str(workarea_dir), "--backup-file", "~", "--yes"]
+            cli, ["uninstall", "--workarea-dir", str(workarea_dir), "--backup-file", "~", "--all", "--yes"]
         )
 
         assert result.exit_code == 0, result.output
@@ -1566,10 +1566,10 @@ class TestUninstallCommand:
     def test_uninstall_without_backup_file_skips_dump(
         self, mock_run_kbot_command, mock_create_database, tmp_path
     ) -> None:
-        """Without --backup-file, everything is removed without dumping the database."""
+        """Without --backup-file, '--all' removes everything without dumping the database."""
         workarea_dir = self._make_workarea(tmp_path)
 
-        result = self.runner.invoke(cli, ["uninstall", "--workarea-dir", str(workarea_dir), "--yes"])
+        result = self.runner.invoke(cli, ["uninstall", "--workarea-dir", str(workarea_dir), "--all", "--yes"])
 
         assert result.exit_code == 0, result.output
         assert "will NOT be backed up" in result.output
@@ -1606,7 +1606,7 @@ class TestUninstallCommand:
         mock_create_database.return_value.backup.return_value = False
 
         result = self.runner.invoke(
-            cli, ["uninstall", "--workarea-dir", str(workarea_dir), "--backup-file", "~", "--yes"]
+            cli, ["uninstall", "--workarea-dir", str(workarea_dir), "--backup-file", "~", "--all", "--yes"]
         )
 
         assert result.exit_code == 0, result.output
@@ -1682,7 +1682,7 @@ class TestUninstallCommand:
         """Without --yes, confirming the prompt runs the uninstallation."""
         workarea_dir = self._make_workarea(tmp_path)
 
-        result = self.runner.invoke(cli, ["uninstall", "--workarea-dir", str(workarea_dir)], input="y\n")
+        result = self.runner.invoke(cli, ["uninstall", "--workarea-dir", str(workarea_dir), "--all"], input="y\n")
 
         assert result.exit_code == 0, result.output
         mock_create_database.return_value.destroy.assert_called_once_with()
@@ -1715,7 +1715,7 @@ class TestUninstallCommand:
         (workarea_dir / "var").mkdir(parents=True)
         (workarea_dir / "var" / "products.json").write_text("[]")
 
-        result = self.runner.invoke(cli, ["uninstall", "--workarea-dir", str(workarea_dir), "--yes"])
+        result = self.runner.invoke(cli, ["uninstall", "--workarea-dir", str(workarea_dir), "--all", "--yes"])
 
         assert result.exit_code == 0, result.output
         mock_run_kbot_command.assert_called_once_with(workarea_dir, "stop")
@@ -1730,7 +1730,7 @@ class TestUninstallCommand:
         workarea_dir = self._make_workarea(tmp_path)
         mock_run_kbot_command.side_effect = RuntimeError("stop failed")
 
-        result = self.runner.invoke(cli, ["uninstall", "--workarea-dir", str(workarea_dir), "--yes"])
+        result = self.runner.invoke(cli, ["uninstall", "--workarea-dir", str(workarea_dir), "--all", "--yes"])
 
         assert result.exit_code == 0, result.output
         assert "Warning: stop failed" in result.output
@@ -1746,7 +1746,7 @@ class TestUninstallCommand:
         workarea_dir = self._make_workarea(tmp_path)
         mock_create_database.return_value.destroy.side_effect = RuntimeError("still running")
 
-        result = self.runner.invoke(cli, ["uninstall", "--workarea-dir", str(workarea_dir), "--yes"])
+        result = self.runner.invoke(cli, ["uninstall", "--workarea-dir", str(workarea_dir), "--all", "--yes"])
 
         assert result.exit_code != 0
         assert "Error uninstalling workarea: still running" in result.output

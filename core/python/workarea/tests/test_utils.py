@@ -591,6 +591,24 @@ class TestSetupProductsRegistry:
         with pytest.raises(ValueError, match="Circular product dependency"):
             setup_products_registry(tmp_path / "work", roots)
 
+    def test_build_is_the_description_xml_string(self, tmp_path: Path) -> None:
+        """kbot formats 'build' into SQL for a local site: it must not be the installer's build record."""
+        installer = tmp_path / "installer"
+        site = installer / "site"
+        site.mkdir(parents=True)
+        (site / "description.xml").write_text('<product name="site" version="" build="" date="" type="site"/>')
+        kbot = installer / "kbot"
+        kbot.mkdir()
+        (kbot / "description.xml").write_text('<product name="kbot" version="2026.01" build="b42" type="framework"/>')
+        (kbot / "description.json").write_text(
+            json.dumps({"name": "kbot", "version": "2026.01", "build": {"commit": "c0ffee", "branch": "dev"}})
+        )
+        work_root = tmp_path / "work"
+
+        setup_products_registry(work_root, [site, kbot])
+
+        assert {entry["name"]: entry["build"] for entry in _read_registry(work_root)} == {"site": "", "kbot": "b42"}
+
 
 def _write_versions_env(installer_root: Path) -> Path:
     thirdparty = installer_root / "3rdparty"
@@ -722,6 +740,18 @@ class TestClearWorkarea:
         assert work_root.exists()
         assert list(work_root.iterdir()) == []
         assert target.exists()  # symlink target itself is untouched
+
+    def test_keeps_named_entries(self, tmp_path: Path) -> None:
+        work_root = tmp_path / "work"
+        (work_root / "var" / "storage").mkdir(parents=True)
+        (work_root / "var" / "storage" / "x.pdf").write_text("indexed")
+        (work_root / "bin").mkdir()
+        (work_root / "var.txt").write_text("not var")
+
+        clear_workarea(work_root, keep={"var"})
+
+        assert [p.name for p in work_root.iterdir()] == ["var"]
+        assert (work_root / "var" / "storage" / "x.pdf").read_text() == "indexed"
 
 
 class TestRepairBrokenLinks:
