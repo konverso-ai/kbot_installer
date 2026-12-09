@@ -379,8 +379,8 @@ Feature: KBOT-INST-04 Release upgrade
     And no command starting with "/home/kbot/dev/work/bin/kbot.sh restart" ran
     And the exit code is 1
 
-  @since-2026.01 @AC-KBOT-INST-04-26 @BR-46 @BR-47 @BR-48 @BR-49 @BR-50
-  Scenario: Upgrade a kbot 2025.03 installation through a dump, a new installation and a restore (BR-46, BR-47, BR-48, BR-49, BR-50)
+  @since-2026.01 @AC-KBOT-INST-04-26 @BR-47 @BR-48 @BR-49 @BR-50 @BR-51
+  Scenario: Upgrade a kbot 2025.03 installation through a dump, a new installation and a restore (BR-47, BR-48, BR-49, BR-50, BR-51)
     Given the environment variable PG_DIR is "/opt/pg16"
     And the description.xml of the product "kbot" in "/home/kbot/dev/installer" has the version "2025.03"
     And the installer directory "/home/kbot/dev/installer" holds the product "site-qa" of type "site" with parents "site-konverso"
@@ -417,8 +417,8 @@ Feature: KBOT-INST-04 Release upgrade
     And the output ends with "Upgrade completed successfully."
     And the exit code is 0
 
-  @since-2026.01 @AC-KBOT-INST-04-27 @BR-51
-  Scenario Outline: Options that cannot upgrade a kbot 2025.03 installation are refused (BR-51, error)
+  @since-2026.01 @AC-KBOT-INST-04-27 @BR-52
+  Scenario Outline: Options that cannot upgrade a kbot 2025.03 installation are refused (BR-52, error)
     Given the environment variable PG_DIR is "/opt/pg16"
     And the description.xml of the product "kbot" in "/home/kbot/dev/installer" has the version "2025.03"
     When the operator runs "kbot-installer upgrade <options> -y"
@@ -438,8 +438,8 @@ Feature: KBOT-INST-04 Release upgrade
       | -p site-missing -v 2026.01                                               | Product 'site-missing' is not installed in '/home/kbot/dev/installer'.                                                                     |
       | -p site-konverso -v 2026.01 --backup-file /home/kbot/dev/work/var/b.sql  | Backup file '/home/kbot/dev/work/var/b.sql' must be outside '/home/kbot/dev/installer' and '/home/kbot/dev/work', which are moved and cleared. |
 
-  @since-2026.01 @AC-KBOT-INST-04-28 @BR-52
-  Scenario: Upgrade a kbot 2025.03 installation from a given dump (BR-52)
+  @since-2026.01 @AC-KBOT-INST-04-28 @BR-53
+  Scenario: Upgrade a kbot 2025.03 installation from a given dump (BR-53)
     Given the environment variable PG_DIR is "/opt/pg16"
     And the description.xml of the product "kbot" in "/home/kbot/dev/installer" has the version "2025.03"
     And the file "/home/kbot/dump.sql" contains "CREATE TABLE restored_data (id int);"
@@ -455,8 +455,8 @@ Feature: KBOT-INST-04 Release upgrade
     And the output ends with "Upgrade completed successfully."
     And the exit code is 0
 
-  @since-2026.01 @AC-KBOT-INST-04-29 @BR-53
-  Scenario: --no-load records the products versions instead of loading the data (BR-53)
+  @since-2026.01 @AC-KBOT-INST-04-29 @BR-54
+  Scenario: --no-load records the products versions instead of loading the data (BR-54)
     When the operator runs "kbot-installer upgrade -p site-konverso -v 2026.01 --no-load -y"
     Then the command ran, in order:
       | command                                    |
@@ -467,8 +467,8 @@ Feature: KBOT-INST-04 Release upgrade
     And the output ends with "Upgrade completed successfully."
     And the exit code is 0
 
-  @since-2026.01 @AC-KBOT-INST-04-30 @BR-54
-  Scenario: --from-dump restores the database instead of backing it up (BR-54)
+  @since-2026.01 @AC-KBOT-INST-04-30 @BR-55
+  Scenario: --from-dump restores the database instead of backing it up (BR-55)
     Given a kbot workarea exists in "/home/kbot/dev/work" with an internal database of PostgreSQL 16
     And the installer directory "/home/kbot/dev/installer" holds a 3rdparty with Python "3.12.13" and PostgreSQL "16.10"
     And the file "/home/kbot/dump.sql" contains "CREATE TABLE restored_data (id int);"
@@ -479,8 +479,8 @@ Feature: KBOT-INST-04 Release upgrade
     And the database "kbot_db" has the table "restored_data"
     And the exit code is 0
 
-  @since-2026.01 @AC-KBOT-INST-04-31 @BR-55
-  Scenario: --from-dump cannot be combined with the backup options (BR-55, error)
+  @since-2026.01 @AC-KBOT-INST-04-31 @BR-56
+  Scenario: --from-dump cannot be combined with the backup options (BR-56, error)
     Given the file "/home/kbot/dump.sql" contains "CREATE TABLE restored_data (id int);"
     When the operator runs "kbot-installer upgrade -p site-konverso -v 2026.01 --from-dump /home/kbot/dump.sql --backup-file /tmp/b.sql -y"
     Then the output contains "Option '--from-dump' cannot be combined with '--backup-file' or '--no-backup'."

@@ -4,8 +4,8 @@ Feature: KBOT-INST-07 Uninstallation
   Background:
     Given the environment variable PG_DIR is "/opt/pgsql"
 
-  @since-2026.01 @AC-KBOT-INST-07-01 @BR-04 @BR-08 @BR-09 @BR-19 @BR-21 @BR-25 @BR-27
-  Scenario: Uninstall a workarea, keeping its var directory and internal database (nominal case) (BR-04, BR-08, BR-09, BR-19, BR-21, BR-25, BR-27)
+  @since-2026.01 @AC-KBOT-INST-07-01 @BR-04 @BR-08 @BR-09 @BR-19 @BR-21 @BR-25 @BR-28
+  Scenario: Uninstall a workarea, keeping its var directory and internal database (nominal case) (BR-04, BR-08, BR-09, BR-19, BR-21, BR-25, BR-28)
     Given a kbot workarea exists in "/home/kbot/work" with an internal database of PostgreSQL 16
     And the internal database of "/home/kbot/work" holds the database "kbot_db" owned by "kbot_db_user" with the password "kbot_db_pwd"
     And the internal PostgreSQL server of "/home/kbot/work" is running on port 5432
@@ -253,8 +253,8 @@ Feature: KBOT-INST-07 Uninstallation
     And the file "/home/kbot/work/var/products.json" contains "[]"
     And the exit code is 1
 
-  @since-2026.01 @AC-KBOT-INST-07-17 @BR-28
-  Scenario: --drop-db also deletes the internal database, var is kept (BR-28)
+  @since-2026.01 @AC-KBOT-INST-07-17 @BR-29
+  Scenario: --drop-db also deletes the internal database, var is kept (BR-29)
     Given a kbot workarea exists in "/home/kbot/work" with an internal database of PostgreSQL 16
     And the internal PostgreSQL server of "/home/kbot/work" is running on port 5432
     And the file "/home/kbot/work/var/storage/x.pdf" contains "indexed file"
@@ -271,8 +271,8 @@ Feature: KBOT-INST-07 Uninstallation
     And the output ends with "Uninstallation completed successfully."
     And the exit code is 0
 
-  @since-2026.01 @AC-KBOT-INST-07-18 @BR-29
-  Scenario: --purge-var also deletes var, except the internal database (BR-29)
+  @since-2026.01 @AC-KBOT-INST-07-18 @BR-30
+  Scenario: --purge-var also deletes var, except the internal database (BR-30)
     Given a kbot workarea exists in "/home/kbot/work" with an internal database of PostgreSQL 16
     And the internal PostgreSQL server of "/home/kbot/work" is running on port 5432
     And the file "/home/kbot/work/var/storage/x.pdf" contains "indexed file"
@@ -290,8 +290,8 @@ Feature: KBOT-INST-07 Uninstallation
     And the output ends with "Uninstallation completed successfully."
     And the exit code is 0
 
-  @since-2026.01 @AC-KBOT-INST-07-19 @BR-30
-  Scenario Outline: --all, or --drop-db with --purge-var, removes the workarea directory (BR-30)
+  @since-2026.01 @AC-KBOT-INST-07-19 @BR-31
+  Scenario Outline: --all, or --drop-db with --purge-var, removes the workarea directory (BR-31)
     Given a kbot workarea exists in "/home/kbot/work" with an internal database of PostgreSQL 16
     And the internal PostgreSQL server of "/home/kbot/work" is running on port 5432
     And the file "/home/kbot/work/var/storage/x.pdf" contains "indexed file"
@@ -303,5 +303,5 @@ Feature: KBOT-INST-07 Uninstallation
 
     Examples:
       | options               | rule  |
-      | --all                 | BR-30 |
-      | --drop-db --purge-var | BR-30 |
+      | --all                 | BR-31 |
+      | --drop-db --purge-var | BR-31 |
