@@ -16,10 +16,6 @@ from git.versioner.base import VersionerBase
 from git.versioner.dulwich_versioner import (
     DEFAULT_AUTHOR,
     DulwichVersioner,
-    _has_non_ignored_file,
-    _is_untracked_directory,
-    _tracked_directories,
-    _untracked_paths,
 )
 from git.versioner.errors import (
     BranchNotFoundError,
@@ -48,87 +44,6 @@ def _write(root: Path, *names: str) -> None:
         path.write_text("x")
 
 
-# --- _tracked_directories ---
-
-
-def test_trackeddirectories_valid_collects_every_parent_directory() -> None:
-    assert compare("eq", _tracked_directories([b"a/b/c.txt", b"top.txt"]), {"", "a", "a/b"})
-
-
-# --- _has_non_ignored_file ---
-
-
-@pytest.mark.parametrize(
-    "files, ignored, expected",
-    [
-        pytest.param(["new.txt"], [], True, id="plain-file"),
-        pytest.param(["sub/deep/new.txt"], [], True, id="nested-file"),
-        pytest.param(["debug.log"], ["d/debug.log"], False, id="only-ignored-file"),
-        pytest.param([], [], False, id="empty-directory"),
-    ],
-)
-def test_hasnonignoredfile_valid_scans_directory(
-    mock_ignore_manager, tmp_path: Path, files: list[str], ignored: list[str], expected: bool
-) -> None:
-    _write(tmp_path / "d", *files)
-    (tmp_path / "d").mkdir(exist_ok=True)
-    mock_ignore_manager.is_ignored.side_effect = lambda rel: rel in ignored
-    assert compare("eq", _has_non_ignored_file(str(tmp_path / "d"), "d", mock_ignore_manager), expected)
-
-
-def test_hasnonignoredfile_valid_unreadable_directory_is_reported(mock_ignore_manager, tmp_path: Path) -> None:
-    assert compare("eq", _has_non_ignored_file(str(tmp_path / "missing"), "missing", mock_ignore_manager), True)
-
-
-# --- _is_untracked_directory ---
-
-
-@pytest.mark.parametrize(
-    "index, files, ignored, expected",
-    [
-        pytest.param([b"d"], ["f.txt"], [], False, id="tracked-entry"),
-        pytest.param([], ["f.txt"], [], True, id="holds-a-file"),
-        pytest.param([], ["f.txt"], ["d/"], False, id="directory-ignored"),
-        pytest.param([], ["f.log"], ["d/f.log"], False, id="only-ignored-files"),
-    ],
-)
-def test_isuntrackeddirectory_valid_tells_untracked_directories(
-    mock_ignore_manager, tmp_path: Path, index: list[bytes], files: list[str], ignored: list[str], expected: bool
-) -> None:
-    _write(tmp_path / "d", *files)
-    mock_ignore_manager.is_ignored.side_effect = lambda rel: rel in ignored
-    assert compare("eq", _is_untracked_directory(str(tmp_path / "d"), "d", index, mock_ignore_manager), expected)
-
-
-# --- _untracked_paths ---
-
-
-def test_untrackedpaths_valid_lists_files_then_directories(
-    mocker: MockerFixture, mock_repo, mock_ignore_manager, tmp_path: Path
-) -> None:
-    _write(
-        tmp_path,
-        "tracked/a.txt",
-        "tracked/new.txt",
-        "tracked/skip.log",
-        "newdir/x.txt",
-        "nested/inner/.git/HEAD",
-        "nested/inner/file.txt",
-        "pruned/p.txt",
-        "top.txt",
-        ".git/config",
-    )
-    mock_repo.path = f"{tmp_path}/"
-    mock_repo.open_index.return_value = [b"tracked/a.txt", b"top.txt"]
-    mock_ignore_manager.is_ignored.side_effect = lambda rel: rel == "tracked/skip.log"
-    mock_ignore_manager.may_prune_directory.side_effect = lambda rel: rel == "pruned/"
-    mocker.patch(f"{MODULE}.IgnoreFilterManager.from_repo", return_value=mock_ignore_manager)
-
-    result = _untracked_paths(mock_repo)
-
-    assert compare("eq", sorted(result), ["nested/", "newdir/", "tracked/new.txt"])
-
-
 # --- construction ---
 
 
@@ -149,11 +64,15 @@ def test_getremotekwargs_valid_without_auth_is_empty(versioner: DulwichVersioner
 
 
 def test_getremotekwargs_valid_uses_auth(mock_auth) -> None:
-    assert compare("eq", DulwichVersioner(auth=mock_auth)._get_remote_kwargs(), {"username": "user", "password": "pass"})
+    assert compare(
+        "eq", DulwichVersioner(auth=mock_auth)._get_remote_kwargs(), {"username": "user", "password": "pass"}
+    )
 
 
 def test_dulwichremotekwargs_valid_returns_auth_kwargs(mock_auth) -> None:
-    assert compare("eq", DulwichVersioner(auth=mock_auth)._dulwich_remote_kwargs(), {"username": "user", "password": "pass"})
+    assert compare(
+        "eq", DulwichVersioner(auth=mock_auth)._dulwich_remote_kwargs(), {"username": "user", "password": "pass"}
+    )
 
 
 @pytest.mark.parametrize("render", [str, repr])
@@ -207,14 +126,6 @@ def test_openrepository_invalid_closes_repository_on_error(
 # --- status helpers ---
 
 
-def test_gitstatus_valid_replaces_untracked_with_fast_scan(
-    mocker: MockerFixture, versioner: DulwichVersioner, mock_porcelain, mock_repo
-) -> None:
-    mock_porcelain.status.return_value = GitStatus(staged=CLEAN_STAGED, unstaged=[], untracked=["slow"])
-    mocker.patch(f"{MODULE}._untracked_paths", autospec=True, return_value=["fast"])
-    assert compare("eq", versioner._git_status(mock_repo).untracked, ["fast"])
-
-
 @pytest.mark.parametrize(
     "staged, unstaged, untracked, expected",
     [
@@ -225,11 +136,10 @@ def test_gitstatus_valid_replaces_untracked_with_fast_scan(
     ],
 )
 def test_hasworkingtreechanges_valid_reports_any_change(
-    mocker: MockerFixture, mock_repo, staged: dict, unstaged: list, untracked: list, expected: bool
+    mocker: MockerFixture, mock_repo, mock_porcelain, staged: dict, unstaged: list, untracked: list, expected: bool
 ) -> None:
-    mocker.patch.object(
-        DulwichVersioner, "_git_status", return_value=GitStatus(staged=staged, unstaged=unstaged, untracked=untracked)
-    )
+    mock_porcelain.status.return_value = GitStatus(staged=staged, unstaged=unstaged, untracked=[])
+    mocker.patch.object(DulwichVersioner, "_iter_untracked_files", return_value=iter(untracked))
     assert compare("eq", DulwichVersioner._has_working_tree_changes(mock_repo), expected)
 
 
@@ -406,9 +316,7 @@ def test_remoteurl_invalid_unknown_remote_raises(versioner: DulwichVersioner, st
     "raw, expected",
     [
         pytest.param(
-            GitStatus(
-                staged={"add": [b"a"], "delete": [b"d"], "modify": [b"m"]}, unstaged=[b"u"], untracked=["t"]
-            ),
+            GitStatus(staged={"add": [b"a"], "delete": [b"d"], "modify": [b"m"]}, unstaged=[b"u"], untracked=["t"]),
             RepoStatus(
                 staged_added=["a"], staged_deleted=["d"], staged_modified=["m"], unstaged=["u"], untracked=["t"]
             ),
@@ -418,17 +326,23 @@ def test_remoteurl_invalid_unknown_remote_raises(versioner: DulwichVersioner, st
     ],
 )
 def test_status_valid_decodes_every_kind(
-    mocker: MockerFixture, versioner: DulwichVersioner, stub_repository, raw: GitStatus, expected: RepoStatus
+    mocker: MockerFixture,
+    versioner: DulwichVersioner,
+    stub_repository,
+    mock_porcelain,
+    raw: GitStatus,
+    expected: RepoStatus,
 ) -> None:
-    mocker.patch.object(DulwichVersioner, "_git_status", return_value=raw)
+    mock_porcelain.status.return_value = raw
+    mocker.patch.object(DulwichVersioner, "_iter_untracked_files", return_value=iter(raw.untracked or []))
     assert compare("eq", versioner.status("/r"), expected)
 
 
 @pytest.mark.parametrize("error", DULWICH_ERRORS)
 def test_status_invalid_wraps_dulwich_error(
-    mocker: MockerFixture, versioner: DulwichVersioner, stub_repository, error: Exception
+    versioner: DulwichVersioner, stub_repository, mock_porcelain, error: Exception
 ) -> None:
-    mocker.patch.object(DulwichVersioner, "_git_status", side_effect=error)
+    mock_porcelain.status.side_effect = error
     with pytest.raises(VersionerError, match="Failed to read repository status"):
         versioner.status("/r")
 
@@ -437,7 +351,9 @@ def test_status_invalid_wraps_dulwich_error(
 
 
 @pytest.mark.parametrize("bare", [True, False])
-def test_isbare_valid_reports_repository_kind(versioner: DulwichVersioner, stub_repository, mock_repo, bare: bool) -> None:
+def test_isbare_valid_reports_repository_kind(
+    versioner: DulwichVersioner, stub_repository, mock_repo, bare: bool
+) -> None:
     mock_repo.bare = bare
     assert compare("eq", versioner.is_bare("/r"), bare)
 
@@ -569,9 +485,7 @@ def test_add_invalid_wraps_dulwich_error(
         versioner.add("/r")
 
 
-def test_remove_valid_removes_paths(
-    versioner: DulwichVersioner, stub_repository, mock_repo, mock_porcelain
-) -> None:
+def test_remove_valid_removes_paths(versioner: DulwichVersioner, stub_repository, mock_repo, mock_porcelain) -> None:
     versioner.remove("/r", ["a.txt"])
     mock_porcelain.remove.assert_called_once_with(mock_repo, paths=["a.txt"])
 
@@ -714,9 +628,7 @@ def test_createtag_valid_lightweight_tag(
     mock_porcelain.tag_create.assert_called_once_with(mock_repo, "v1")
 
 
-def test_createtag_valid_annotated_tag(
-    versioner: DulwichVersioner, stub_repository, mock_repo, mock_porcelain
-) -> None:
+def test_createtag_valid_annotated_tag(versioner: DulwichVersioner, stub_repository, mock_repo, mock_porcelain) -> None:
     mock_porcelain.tag_list.return_value = []
     versioner.create_tag("/r", "v1", message="release")
     mock_porcelain.tag_create.assert_called_once_with(
@@ -757,9 +669,7 @@ def test_fetchorigin_valid_fetches_without_thin_packs(
     )
 
 
-def test_fetchorigin_invalid_missing_origin_raises(
-    versioner: DulwichVersioner, mock_repo, mock_porcelain
-) -> None:
+def test_fetchorigin_invalid_missing_origin_raises(versioner: DulwichVersioner, mock_repo, mock_porcelain) -> None:
     mock_porcelain.fetch.side_effect = KeyError(b"origin")
     with pytest.raises(RemoteNotFoundError):
         versioner._fetch_origin(mock_repo)
@@ -807,17 +717,13 @@ def test_pull_valid_merges_the_remote_branch(
     mock_porcelain.merge.assert_called_once_with(pullable, "origin/main")
 
 
-def test_pull_invalid_missing_remote_branch_raises(
-    versioner: DulwichVersioner, stub_repository, pullable
-) -> None:
+def test_pull_invalid_missing_remote_branch_raises(versioner: DulwichVersioner, stub_repository, pullable) -> None:
     pullable.get_refs.return_value = {}
     with pytest.raises(BranchNotFoundError):
         versioner.pull("/r", "main")
 
 
-def test_pull_invalid_conflicts_raise(
-    versioner: DulwichVersioner, stub_repository, pullable, mock_porcelain
-) -> None:
+def test_pull_invalid_conflicts_raise(versioner: DulwichVersioner, stub_repository, pullable, mock_porcelain) -> None:
     mock_porcelain.merge.return_value = (None, [b"a.txt"])
     with pytest.raises(MergeConflictError):
         versioner.pull("/r", "main")
@@ -1028,7 +934,9 @@ def test_pushbranches_invalid_keeps_versioner_error(versioner: DulwichVersioner,
         versioner.push_branches("/r", ["a"])
 
 
-def test_push_invalid_keeps_versioner_error_of_the_repository(versioner: DulwichVersioner, mocker: MockerFixture) -> None:
+def test_push_invalid_keeps_versioner_error_of_the_repository(
+    versioner: DulwichVersioner, mocker: MockerFixture
+) -> None:
     mocker.patch.object(DulwichVersioner, "_get_repository", side_effect=NoSuchRepositoryPathError("x"))
     with pytest.raises(NoSuchRepositoryPathError):
         versioner.push("/r", "main")
@@ -1089,9 +997,7 @@ def test_clone_invalid_wraps_clone_failures(
         versioner.clone("url", tmp_path / "c")
 
 
-def test_clone_invalid_keeps_versioner_error(
-    versioner: DulwichVersioner, stub_clean_target, tmp_path: Path
-) -> None:
+def test_clone_invalid_keeps_versioner_error(versioner: DulwichVersioner, stub_clean_target, tmp_path: Path) -> None:
     stub_clean_target.side_effect = VersionerError("still exists")
     with pytest.raises(VersionerError, match="still exists"):
         versioner.clone("url", tmp_path / "c")
@@ -1100,9 +1006,7 @@ def test_clone_invalid_keeps_versioner_error(
 # --- list_remote_branches / remote_exists ---
 
 
-def test_listremotebranches_valid_returns_sorted_branch_names(
-    mock_auth, mock_porcelain
-) -> None:
+def test_listremotebranches_valid_returns_sorted_branch_names(mock_auth, mock_porcelain) -> None:
     mock_porcelain.ls_remote.return_value.refs = {b"refs/heads/b": b"1", b"refs/heads/a": b"2", b"refs/tags/t": b"3"}
     assert compare("eq", DulwichVersioner(auth=mock_auth).list_remote_branches("url"), ["a", "b"])
 
