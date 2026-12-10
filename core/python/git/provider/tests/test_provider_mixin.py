@@ -1,7 +1,6 @@
 """Tests for the provider_mixin module."""
 
 from typing import ClassVar
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -10,191 +9,162 @@ from git.provider.base import ProviderBase
 from git.provider.errors import ProviderError
 from git.provider.provider_mixin import ProviderMixin
 from git.versioner import VersionerError
+from utils.utils_for_unit_tests import compare
 
 
 class ConcreteProvider(ProviderMixin):
-    """Concrete provider for testing ProviderMixin."""
+    """Concrete provider used to exercise ProviderMixin."""
 
     name = "concrete"
     ssh_host = "concrete.example.com"
     base_url = "https://{name}.example.com/{account_name}/{repository_name}.git"
+    branch_url = "https://concrete.example.com/{account_name}/{repository_name}/tree/{branch_name}"
     default_branches: ClassVar[list[str]] = ["main", "dev"]
 
 
-def _make_provider(versioner: MagicMock | None = None, branches: list[str] | None = None) -> ConcreteProvider:
-    if versioner is None:
-        versioner = MagicMock()
-        versioner._get_auth.return_value = None
-    return ConcreteProvider("acme", versioner=versioner, branches=branches)
+_URL = "https://concrete.example.com/acme/repo.git"
 
 
-class TestProviderMixin:
-    """Test cases for the ProviderMixin class."""
+def test_providermixin_valid_is_provider_base() -> None:
+    """ProviderMixin implements ProviderBase."""
+    assert compare("eq", issubclass(ProviderMixin, ProviderBase), True)
 
-    def test_can_be_instantiated_with_concrete_implementation(self) -> None:
-        """Test that ProviderMixin can be instantiated with a subclass."""
-        provider = _make_provider()
-        assert isinstance(provider, ProviderMixin)
-        assert isinstance(provider, ProviderBase)
 
-    def test_clone_and_checkout_calls_versioner(self) -> None:
-        """Test that clone_and_checkout clones then checks out the branch."""
-        mock_versioner = MagicMock()
-        mock_versioner._get_auth.return_value = None
-        provider = _make_provider(mock_versioner)
+@pytest.mark.parametrize(
+    ("branches", "expected"),
+    [(None, ["main", "dev"]), (["release", "stable"], ["release", "stable"])],
+    ids=["class_default", "overridden"],
+)
+def test_providermixin_valid_init_branches(mock_versioner, branches: list[str] | None, expected: list[str]) -> None:
+    """branches defaults to the class fallback list and can be overridden."""
+    assert compare("eq", ConcreteProvider("acme", mock_versioner, branches=branches).branches, expected)
 
-        provider.clone_and_checkout("test_repo", "/test/path", branch="main")
 
-        mock_versioner.clone.assert_called_once_with(
-            "https://concrete.example.com/acme/test_repo.git",
-            "/test/path",
-        )
-        mock_versioner.checkout.assert_called_once_with("/test/path", "main")
-        assert provider.get_branch() == "main"
+def test_providermixin_valid_init_copies_branches(mock_versioner) -> None:
+    """Mutating an instance's branches leaves the class default intact."""
+    ConcreteProvider("acme", mock_versioner, branches=["release"]).branches.append("extra")
+    assert compare("eq", ConcreteProvider.default_branches, ["main", "dev"])
 
-    def test_clone_and_checkout_without_branch(self) -> None:
-        """Test clone without checkout when no branch is requested."""
-        mock_versioner = MagicMock()
-        mock_versioner._get_auth.return_value = None
-        provider = _make_provider(mock_versioner)
 
-        provider.clone_and_checkout("test_repo", "/test/path")
+def test_clone_and_checkout_valid_clones_https_url(mock_versioner) -> None:
+    """The HTTPS URL is cloned into the target path."""
+    ConcreteProvider("acme", mock_versioner).clone_and_checkout("repo", "/target")
+    mock_versioner.clone.assert_called_once_with(_URL, "/target")
 
-        mock_versioner.clone.assert_called_once_with(
-            "https://concrete.example.com/acme/test_repo.git",
-            "/test/path",
-        )
-        mock_versioner.checkout.assert_not_called()
-        assert provider.get_branch() == ""
 
-    def test_clone_and_checkout_ignores_commit_id(self) -> None:
-        """Test that commit_id is accepted but has no effect on plain git clones."""
-        mock_versioner = MagicMock()
-        mock_versioner._get_auth.return_value = None
-        provider = _make_provider(mock_versioner)
+def test_clone_and_checkout_valid_clones_ssh_url(mocker, mock_versioner) -> None:
+    """With SSH auth the git@ URL is cloned."""
+    mock_versioner._get_auth.return_value = mocker.create_autospec(SshAuth, spec_set=True, instance=True)
+    ConcreteProvider("acme", mock_versioner).clone_and_checkout("repo", "/target")
+    mock_versioner.clone.assert_called_once_with("git@concrete.example.com:acme/repo.git", "/target")
 
-        provider.clone_and_checkout(
-            "test_repo", "/test/path", branch="main", commit_id="deadbeef"
-        )
 
-        mock_versioner.clone.assert_called_once_with(
-            "https://concrete.example.com/acme/test_repo.git",
-            "/test/path",
-        )
-        mock_versioner.checkout.assert_called_once_with("/test/path", "main")
+def test_clone_and_checkout_valid_checks_out_branch(mock_versioner) -> None:
+    """The requested branch is checked out after cloning."""
+    ConcreteProvider("acme", mock_versioner).clone_and_checkout("repo", "/target", branch="main", commit_id="abc")
+    mock_versioner.checkout.assert_called_once_with("/target", "main")
 
-    def test_clone_and_checkout_reuses_existing_clone_for_second_branch(self) -> None:
-        """Test that a second call for the same repo/path only checks out, no re-clone."""
-        mock_versioner = MagicMock()
-        mock_versioner._get_auth.return_value = None
-        provider = _make_provider(mock_versioner)
 
-        provider.clone_and_checkout("test_repo", "/test/path", branch="master")
-        provider.clone_and_checkout("test_repo", "/test/path", branch="dev")
+def test_clone_and_checkout_valid_no_branch_no_checkout(mock_versioner) -> None:
+    """Without a branch nothing is checked out."""
+    ConcreteProvider("acme", mock_versioner).clone_and_checkout("repo", "/target")
+    mock_versioner.checkout.assert_not_called()
 
-        mock_versioner.clone.assert_called_once_with(
-            "https://concrete.example.com/acme/test_repo.git",
-            "/test/path",
-        )
-        assert mock_versioner.checkout.call_args_list == [
-            (("/test/path", "master"),),
-            (("/test/path", "dev"),),
-        ]
-        assert provider.get_branch() == "dev"
 
-    def test_clone_and_checkout_reclones_for_a_different_target_path(self) -> None:
-        """Test that a different target path for the same repo triggers a fresh clone."""
-        mock_versioner = MagicMock()
-        mock_versioner._get_auth.return_value = None
-        provider = _make_provider(mock_versioner)
+def test_clone_and_checkout_valid_clones_once_per_target(mock_versioner) -> None:
+    """A repeated call for the same repository and path does not clone again."""
+    provider = ConcreteProvider("acme", mock_versioner)
+    provider.clone_and_checkout("repo", "/target", branch="master")
+    provider.clone_and_checkout("repo", "/target", branch="dev")
+    mock_versioner.clone.assert_called_once_with(_URL, "/target")
 
-        provider.clone_and_checkout("test_repo", "/test/path-1", branch="main")
-        provider.clone_and_checkout("test_repo", "/test/path-2", branch="main")
 
-        assert mock_versioner.clone.call_count == 2
+def test_clone_and_checkout_valid_checks_out_each_branch(mock_versioner) -> None:
+    """Each call checks out its own branch locally."""
+    provider = ConcreteProvider("acme", mock_versioner)
+    provider.clone_and_checkout("repo", "/target", branch="master")
+    provider.clone_and_checkout("repo", "/target", branch="dev")
+    compare_calls = [call.args for call in mock_versioner.checkout.call_args_list]
+    assert compare("eq", compare_calls, [("/target", "master"), ("/target", "dev")])
 
-    def test_clone_and_checkout_handles_versioner_error(self) -> None:
-        """Test that clone_and_checkout wraps VersionerError in ProviderError."""
-        mock_versioner = MagicMock()
-        mock_versioner._get_auth.return_value = None
-        mock_versioner.clone.side_effect = VersionerError("Test error")
-        provider = _make_provider(mock_versioner)
 
-        with pytest.raises(ProviderError, match="Failed to clone repository"):
-            provider.clone_and_checkout("test_repo", "/test/path", branch="main")
+def test_clone_and_checkout_valid_reclones_for_other_target(mock_versioner) -> None:
+    """A different target path triggers a new clone."""
+    provider = ConcreteProvider("acme", mock_versioner)
+    provider.clone_and_checkout("repo", "/target-1")
+    provider.clone_and_checkout("repo", "/target-2")
+    compare_calls = [call.args for call in mock_versioner.clone.call_args_list]
+    assert compare("eq", compare_calls, [(_URL, "/target-1"), (_URL, "/target-2")])
 
-    def test_clone_and_checkout_branch_not_found_error_message(self) -> None:
-        """Test that the branch-not-found detail from the versioner is preserved."""
-        mock_versioner = MagicMock()
-        mock_versioner._get_auth.return_value = None
-        mock_versioner.checkout.side_effect = VersionerError(
-            "Version 'release-2021.03-dev' not found. "
-            "Available versions: dev, master, release-2025.03"
-        )
-        provider = _make_provider(mock_versioner)
 
-        with pytest.raises(ProviderError) as exc_info:
-            provider.clone_and_checkout(
-                "test_repo", "/tmp/test", branch="release-2021.03-dev"
-            )
+def test_clone_and_checkout_invalid_clone_failure(mock_versioner) -> None:
+    """A clone failure is wrapped in ProviderError."""
+    mock_versioner.clone.side_effect = VersionerError("Test error")
+    with pytest.raises(ProviderError, match="Failed to clone repository"):
+        ConcreteProvider("acme", mock_versioner).clone_and_checkout("repo", "/target")
 
-        error_msg = str(exc_info.value)
-        assert "Failed to checkout branch" in error_msg
-        assert "release-2021.03-dev" in error_msg
 
-    def test_remote_exists_true(self) -> None:
-        """Test remote_exists returns True when the remote exists."""
-        mock_versioner = MagicMock()
-        mock_versioner._get_auth.return_value = None
-        mock_versioner.remote_exists.return_value = True
-        provider = _make_provider(mock_versioner)
+def test_clone_and_checkout_invalid_checkout_failure_keeps_detail(mock_versioner) -> None:
+    """A checkout failure is wrapped and keeps the versioner detail."""
+    mock_versioner.checkout.side_effect = VersionerError("Version 'x' not found")
+    with pytest.raises(ProviderError, match="Failed to checkout branch 'x'.*Version 'x' not found"):
+        ConcreteProvider("acme", mock_versioner).clone_and_checkout("repo", "/target", branch="x")
 
-        assert provider.remote_exists("test_repo") is True
 
-    def test_remote_exists_false_on_exception(self) -> None:
-        """Test remote_exists returns False on any exception."""
-        mock_versioner = MagicMock()
-        mock_versioner._get_auth.return_value = None
-        mock_versioner.remote_exists.side_effect = RuntimeError("network error")
-        provider = _make_provider(mock_versioner)
+@pytest.mark.parametrize(
+    ("branch", "expected"), [("develop", "develop"), (None, "")], ids=["after_branch_clone", "after_plain_clone"]
+)
+def test_get_branch_valid_after_clone(mock_versioner, branch: str | None, expected: str) -> None:
+    """get_branch returns the branch last used, or ''."""
+    provider = ConcreteProvider("acme", mock_versioner)
+    provider.clone_and_checkout("repo", "/target", branch=branch)
+    assert compare("eq", provider.get_branch(), expected)
 
-        assert provider.remote_exists("test_repo") is False
 
-    def test_build_repository_url_uses_ssh_when_versioner_has_auth(self) -> None:
-        """Test that the SSH URL form is used when the versioner reports SSH auth."""
-        mock_versioner = MagicMock()
-        mock_versioner._get_auth.return_value = MagicMock(spec=SshAuth)
-        provider = _make_provider(mock_versioner)
+def test_get_branch_valid_empty_before_any_operation(mock_versioner) -> None:
+    """get_branch is empty before any clone."""
+    assert compare("eq", ConcreteProvider("acme", mock_versioner).get_branch(), "")
 
-        provider.clone_and_checkout("test_repo", "/test/path")
 
-        mock_versioner.clone.assert_called_once_with(
-            "git@concrete.example.com:acme/test_repo.git",
-            "/test/path",
-        )
+def test_get_name_valid_returns_name(mock_versioner) -> None:
+    """get_name returns the configured provider name."""
+    assert compare("eq", ConcreteProvider("acme", mock_versioner).get_name(), "concrete")
 
-    def test_get_name_returns_class_name(self) -> None:
-        """Test that get_name returns the provider's configured name."""
-        provider = _make_provider()
-        assert provider.get_name() == "concrete"
 
-    def test_get_branch_returns_empty_before_any_operation(self) -> None:
-        """Test get_branch returns empty string before any clone/checkout."""
-        provider = _make_provider()
-        assert provider.get_branch() == ""
+def test_get_branch_url_valid_formats_template(mock_versioner) -> None:
+    """The branch web URL is built from the template."""
+    url = ConcreteProvider("acme", mock_versioner).get_branch_url("repo", "dev")
+    assert compare("eq", url, "https://concrete.example.com/acme/repo/tree/dev")
 
-    def test_branches_defaults_to_class_attribute(self) -> None:
-        """Test that self.branches defaults to the class-level fallback branches."""
-        provider = _make_provider()
-        assert provider.branches == ["main", "dev"]
 
-    def test_branches_can_be_overridden(self) -> None:
-        """Test that an explicit branches argument overrides the class default."""
-        provider = _make_provider(branches=["release", "stable"])
-        assert provider.branches == ["release", "stable"]
+def test_get_branch_url_invalid_without_template(mock_versioner) -> None:
+    """A provider without branch_url cannot build one."""
+    provider = ConcreteProvider("acme", mock_versioner)
+    provider.branch_url = ""
+    with pytest.raises(ValueError, match="branch_url is required"):
+        provider.get_branch_url("repo", "dev")
 
-    def test_branches_override_does_not_mutate_class_default(self) -> None:
-        """Test that mutating an instance's branches list leaves the class default intact."""
-        provider = _make_provider(branches=["release"])
-        provider.branches.append("extra")
-        assert ConcreteProvider.default_branches == ["main", "dev"]
+
+@pytest.mark.parametrize(
+    ("outcome", "expected"),
+    [(True, True), (False, False), (RuntimeError("network error"), False)],
+    ids=["exists", "missing", "error"],
+)
+def test_remote_exists_valid_reports_versioner_answer(mock_versioner, outcome: object, expected: bool) -> None:  # noqa: FBT001
+    """remote_exists mirrors the versioner and turns errors into False."""
+    mock_versioner.remote_exists.side_effect = [outcome] if isinstance(outcome, Exception) else None
+    mock_versioner.remote_exists.return_value = outcome
+    assert compare("eq", ConcreteProvider("acme", mock_versioner).remote_exists("repo"), expected)
+
+
+def test_remote_exists_valid_queries_repository_url(mock_versioner) -> None:
+    """The versioner is asked about the repository URL."""
+    ConcreteProvider("acme", mock_versioner).remote_exists("repo")
+    mock_versioner.remote_exists.assert_called_once_with(_URL)
+
+
+def test_remote_exists_valid_url_failure_is_false(mock_versioner) -> None:
+    """A failure building the URL means the repository is not reachable."""
+    provider = ConcreteProvider("acme", mock_versioner)
+    provider.account_name = ""
+    assert compare("eq", provider.remote_exists("repo"), False)  # noqa: FBT003

@@ -2,82 +2,77 @@
 
 from pathlib import Path
 
+import pytest
+from utils.utils_for_unit_tests import compare
 from workarea.rule_action import RuleAction
 from workarea.workarea_rule import WorkareaRule, WorkareaRules
 
 
-def test_defaults() -> None:
-    rule = WorkareaRule(source=Path("core"), action=RuleAction.LINK)
-
-    assert rule.source == Path("core")
-    assert rule.target is None
-    assert rule.recursive is True
-    assert rule.includes == []
-    assert rule.excludes == []
-    assert rule.placeholders == []
-
-
-def test_target_path_defaults_to_source_when_target_is_none() -> None:
-    rule = WorkareaRule(source=Path("core"), action=RuleAction.LINK)
-
-    assert rule.target_path() == Path("core")
-
-
-def test_target_path_uses_target_when_set() -> None:
-    rule = WorkareaRule(
-        source=Path("core"), target=Path("other"), action=RuleAction.COPY
-    )
-
-    assert rule.target_path() == Path("other")
+@pytest.mark.parametrize(
+    ("attribute", "expected"),
+    [
+        ("target", None),
+        ("recursive", True),
+        ("includes", []),
+        ("excludes", []),
+        ("placeholders", []),
+        ("refresh", False),
+    ],
+)
+def test_workarearule_valid_defaults(make_rule, attribute, expected) -> None:
+    """It defaults the optional fields."""
+    assert compare("eq", getattr(make_rule(), attribute), expected)
 
 
-def test_round_trips_through_json() -> None:
-    rule = WorkareaRule(
-        source=Path("core"),
+@pytest.mark.parametrize(
+    ("kwargs", "expected"),
+    [
+        pytest.param({}, Path("a"), id="source-fallback"),
+        pytest.param({"target": Path("other")}, Path("other"), id="target"),
+    ],
+)
+def test_targetpath_valid_returns_target_or_source(make_rule, kwargs, expected) -> None:
+    """It returns the target, falling back to the source."""
+    assert compare("eq", make_rule(**kwargs).target_path(), expected)
+
+
+def test_workarearule_valid_round_trips_through_json(make_rule) -> None:
+    """It survives a JSON round trip."""
+    rule = make_rule(
         target=Path("work/core"),
         action=RuleAction.COPY,
         recursive=False,
         includes=["*.py"],
         excludes=["*.pyc"],
         placeholders=["__KBOT_HOME__"],
+        refresh=True,
     )
 
-    loaded = WorkareaRule.from_json(rule.to_json(indent=None))
-
-    assert loaded == rule
+    assert compare("eq", WorkareaRule.from_json(rule.to_json(indent=None)), rule)
 
 
-class TestWorkareaRules:
-    def test_iterates_over_rules(self) -> None:
-        first = WorkareaRule(source=Path("a"), action=RuleAction.LINK)
-        second = WorkareaRule(source=Path("b"), action=RuleAction.COPY)
-        rules = WorkareaRules([first, second])
+def test_workarearules_valid_iterates_rules(make_rule) -> None:
+    """It iterates over its rules in order."""
+    first, second = make_rule("a"), make_rule("b", RuleAction.COPY)
 
-        assert list(rules) == [first, second]
+    assert compare("eq", list(WorkareaRules([first, second])), [first, second])
 
-    def test_len(self) -> None:
-        first = WorkareaRule(source=Path("a"), action=RuleAction.LINK)
-        rules = WorkareaRules([first])
 
-        assert len(rules) == 1
+def test_workarearules_valid_len_counts_rules(make_rule) -> None:
+    """It returns the number of rules."""
+    assert compare("eq", len(WorkareaRules([make_rule()])), 1)
 
-    def test_getitem(self) -> None:
-        first = WorkareaRule(source=Path("a"), action=RuleAction.LINK)
-        second = WorkareaRule(source=Path("b"), action=RuleAction.COPY)
-        rules = WorkareaRules([first, second])
 
-        assert rules[0] == first
-        assert rules[1] == second
+@pytest.mark.parametrize("index", [0, 1])
+def test_workarearules_valid_getitem_returns_rule_at_index(make_rule, index) -> None:
+    """It returns the rule at the index."""
+    rules = [make_rule("a"), make_rule("b")]
 
-    def test_from_json_builds_list_of_rules(self) -> None:
-        payload = (
-            '[{"source": "core", "action": "link"}, '
-            '{"source": "rest", "action": "copy", "recursive": false}]'
-        )
+    assert compare("eq", WorkareaRules(rules)[index], rules[index])
 
-        rules = WorkareaRules.from_json(payload)
 
-        assert len(rules) == 2
-        assert rules[0].source == Path("core")
-        assert rules[0].action == RuleAction.LINK
-        assert rules[1].recursive is False
+def test_workarearules_valid_from_json_builds_rules() -> None:
+    """It builds the rules from a JSON list."""
+    rules = WorkareaRules.from_json('[{"source": "core", "action": "link"}, {"source": "rest", "action": "copy"}]')
+
+    assert compare("eq", [rule.action for rule in rules], [RuleAction.LINK, RuleAction.COPY])

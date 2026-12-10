@@ -41,10 +41,7 @@ class InteractivePrompter:
 
         """
         while True:
-            if self.use_defaults:
-                answer = "y"
-            else:
-                answer = input(question).strip().lower() or default
+            answer = default.strip().lower() if self.use_defaults else input(question).strip().lower() or default
             if answer in ("y", "yes"):
                 return True
             if answer in ("n", "no"):
