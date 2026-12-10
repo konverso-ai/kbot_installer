@@ -1,6 +1,6 @@
 [project]
 name = "kbot-installer"
-version = "2.0.dev13"
+version = "2.0.dev21"
 requires-python = ">=3.10, <3.15"
 dependencies = [
     "aiofiles",
@@ -13,6 +13,7 @@ dependencies = [
     "dulwich>=1.2.16",
     "furl",
     "httpx",
+    "hvac>=2.3.0",
     "more-itertools>=11.1.0",
     "oci>=2.181.1",
     "packaging",
@@ -150,7 +151,7 @@ exclude = [
 
 [tool.ty.rules]
 all = "warn"
-invalid-method-override = "ignore"
+incompatible-method-override = "ignore"
 import-not-found = "ignore"
 possibly-missing-import = "ignore"
 missing-argument = "ignore"

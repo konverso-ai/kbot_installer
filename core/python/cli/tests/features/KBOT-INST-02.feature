@@ -347,3 +347,66 @@ Feature: KBOT-INST-02 Installation
     When the operator runs "kbot-installer install -p site-konverso -v 2025.03-dev -i /home/kbot/dev/installer -w /home/kbot/dev/work -V"
     Then the download table shows "kbot" from "storage (cached)" with status "⏭️ Skipped" and details "Already installed"
     And the output, apart from the download table, is the same as for "kbot-installer install -p site-konverso -v 2025.03-dev -i /home/kbot/dev/installer -w /home/kbot/dev/work" on a fresh workarea
+
+  @since-2026.01 @AC-KBOT-INST-02-35 @BR-47
+  Scenario: Reuse the var directory left by uninstall (BR-47)
+    Given the file "/home/kbot/dev/work/var/storage/x.pdf" contains "indexed file"
+    When the operator runs "kbot-installer install -p site-konverso -v 2025.03-dev -i /home/kbot/dev/installer -w /home/kbot/dev/work"
+    Then the output contains "Reusing the 'var/' directory left in '/home/kbot/dev/work' by 'uninstall'."
+    And the file "/home/kbot/dev/work/var/storage/x.pdf" contains "indexed file"
+    And the file "/home/kbot/dev/work/var/products.json" contains "site-konverso"
+    And the output ends with "Installation completed successfully."
+    And the exit code is 0
+
+  @since-2026.01 @AC-KBOT-INST-02-36 @BR-48
+  Scenario: A database left in var requires a dump to restore (BR-48, error)
+    Given the file "/home/kbot/dev/work/var/db/PG_VERSION" contains "14"
+    When the operator runs "kbot-installer install -p site-konverso -v 2025.03-dev -i /home/kbot/dev/installer -w /home/kbot/dev/work"
+    Then the error output contains "Workarea directory '/home/kbot/dev/work' holds a database in 'var/db': restore a dump into it with --from-dump, or delete the directory with --force-recreate. Installation cancelled."
+    And nothing is downloaded
+    And the file "/home/kbot/dev/work/var/db/PG_VERSION" contains "14"
+    And the exit code is 1
+
+  @since-2026.01 @AC-KBOT-INST-02-37 @BR-49 @BR-50
+  Scenario: Install from a database dump, without loading the data (BR-49, BR-50)
+    Given the environment variable KBOT_ADMIN_PASSWORD is not set
+    And the file "/home/kbot/dump.sql" contains "CREATE TABLE existing_data (id int);"
+    When the operator runs "kbot-installer install -p site-konverso -v 2025.03-dev -i /home/kbot/dev/installer -w /home/kbot/dev/work --from-dump /home/kbot/dump.sql"
+    Then the output contains "Restoring the database from '/home/kbot/dump.sql'..."
+    And the database "kbot_db" has the table "existing_data"
+    And the command ran, in order:
+      | command                                 |
+      | /opt/pg16/bin/psql -v ON_ERROR_STOP=1 -q -h localhost -p 5432 -U kbot_db_user -d kbot_db -f /home/kbot/dump.sql |
+      | /home/kbot/dev/work/bin/pg.sh start     |
+      | /home/kbot/dev/work/bin/redis.sh start  |
+      | /home/kbot/dev/work/bin/upgrade_db.sh   |
+      | /home/kbot/dev/work/bin/upgrade_patch.sh |
+      | /home/kbot/dev/work/bin/python.sh -c    |
+    And the command did not run "core.sh"
+    And no command starting with "/home/kbot/dev/work/bin/kbot.sh load" ran
+    And the output does not contain "Generated kbot admin password"
+    And the output ends with "Installation completed successfully."
+    And the exit code is 0
+
+  @since-2026.01 @AC-KBOT-INST-02-38 @BR-51
+  Scenario: Install from a dump over a database left in var by another PostgreSQL (BR-51)
+    Given the file "/home/kbot/dev/work/var/db/PG_VERSION" contains "14"
+    And the file "/home/kbot/dump.sql" contains "CREATE TABLE existing_data (id int);"
+    When the operator runs "kbot-installer install -p site-konverso -v 2025.03-dev -i /home/kbot/dev/installer -w /home/kbot/dev/work --from-dump /home/kbot/dump.sql"
+    Then the output contains "Restoring the database from '/home/kbot/dump.sql' (previous data directory moved to '/home/kbot/dev/work/var/db_pg14_"
+    And a directory matching "/home/kbot/dev/work/var/db_pg14_<timestamp>" exists
+    And the file "/home/kbot/dev/work/var/db/PG_VERSION" contains "16"
+    And the database "kbot_db" has the table "existing_data"
+    And the exit code is 0
+
+  @since-2026.01 @AC-KBOT-INST-02-39 @BR-50
+  Scenario: Install from a dump, then load and learn (BR-50)
+    Given the file "/home/kbot/dump.sql" contains "CREATE TABLE existing_data (id int);"
+    When the operator runs "kbot-installer install -p site-konverso -v 2025.03-dev -i /home/kbot/dev/installer -w /home/kbot/dev/work --from-dump /home/kbot/dump.sql --with-load --with-learn"
+    Then the command ran, in order:
+      | command                                  |
+      | /home/kbot/dev/work/bin/upgrade_patch.sh |
+      | /home/kbot/dev/work/bin/kbot.sh load     |
+      | /home/kbot/dev/work/bin/kbot.sh learn    |
+    And no command starting with "/home/kbot/dev/work/bin/python.sh -c" ran
+    And the exit code is 0
