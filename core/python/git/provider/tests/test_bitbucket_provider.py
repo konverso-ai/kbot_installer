@@ -19,7 +19,7 @@ class TestBitbucketProvider:
     def test_configures_expected_class_attributes(self) -> None:
         """Test that BitbucketProvider only sets its Bitbucket-specific attributes."""
         assert BitbucketProvider.name == "bitbucket"
-        assert BitbucketProvider.ssh_host == "bitbucket.org"
+        assert BitbucketProvider.ssh_host == "ssh.bitbucket.org"
         assert (
             BitbucketProvider.base_url
             == "https://{name}.org/{account_name}/{repository_name}.git"
@@ -42,7 +42,7 @@ class TestBitbucketProvider:
         provider.clone_and_checkout("test_repo", "/test/path", branch="main")
 
         mock_versioner.clone.assert_called_once_with(
-            "git@bitbucket.org:test_account/test_repo.git",
+            "git@ssh.bitbucket.org:test_account/test_repo.git",
             "/test/path",
         )
         mock_versioner.checkout.assert_called_once_with("/test/path", "main")
