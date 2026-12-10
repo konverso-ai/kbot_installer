@@ -1,164 +1,187 @@
-"""Tests for storage_provider module."""
+"""Tests for the storage_provider module."""
 
-import tempfile
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 import pytest
 
 from git.provider.base import ProviderBase
 from git.provider.errors import ProviderError
 from git.provider.storage_provider import StorageProvider
-from git.provider.utils import build_object_key
+from utils.utils_for_unit_tests import compare
 
 
-class TestStorageProvider:
-    """Test cases for StorageProvider class."""
+def test_storageprovider_valid_inherits_from_provider_base() -> None:
+    """StorageProvider derives from ProviderBase."""
+    assert compare("eq", issubclass(StorageProvider, ProviderBase), True)
 
-    def test_inherits_from_provider_base(self) -> None:
-        """Test that StorageProvider inherits from ProviderBase."""
-        assert issubclass(StorageProvider, ProviderBase)
 
-    def test_nexus_backend_get_name(self) -> None:
-        """Test get_name returns storage."""
-        provider = StorageProvider(storage=MagicMock())
-        assert provider.get_name() == "storage"
+@pytest.mark.parametrize(("attribute", "expected"), [("name", "storage"), ("branch", "master"), ("base_url", "")])
+def test_storageprovider_valid_class_attributes(attribute: str, expected: str) -> None:
+    """Class level defaults are the storage ones."""
+    assert compare("eq", getattr(StorageProvider, attribute), expected)
 
-    def test_build_object_key(self) -> None:
-        """Test object key format."""
-        key = build_object_key("my-repo", "dev")
-        assert key == "dev/my-repo/my-repo_latest.tar.gz"
 
-    def test_build_object_key_defaults_to_master(self) -> None:
-        """Test object key defaults branch to master."""
-        key = build_object_key("my-repo", None)
-        assert key == "master/my-repo/my-repo_latest.tar.gz"
+@pytest.mark.parametrize(
+    ("branches", "expected"),
+    [(None, []), (["release", "stable"], ["release", "stable"])],
+    ids=["default_empty", "overridden"],
+)
+def test_storageprovider_valid_init_branches(mock_storage, branches: list[str] | None, expected: list[str]) -> None:
+    """branches defaults to the class fallback list and can be overridden."""
+    assert compare("eq", StorageProvider(mock_storage, branches=branches).branches, expected)
 
-    def test_nexus_backend_clone_uses_download(self) -> None:
-        """Test Nexus clone uses storage.download."""
-        provider = StorageProvider(storage=MagicMock())
 
-        with patch.object(provider._storage, "download") as mock_download:
-            provider.clone_and_checkout("my-repo", "/tmp/target", branch="dev")
-            mock_download.assert_called_once_with(
-                "dev/my-repo/my-repo_latest.tar.gz",
-                str(Path("/tmp/target").parent),
-            )
-            assert provider.get_branch() == "dev"
+def test_getname_valid_returns_storage(mock_storage) -> None:
+    """get_name returns the provider name."""
+    assert compare("eq", StorageProvider(mock_storage).get_name(), "storage")
 
-    def test_nexus_backend_clone_handles_error(self) -> None:
-        """Test Nexus clone wraps failures in ProviderError."""
-        provider = StorageProvider(storage=MagicMock())
 
-        with patch.object(
-            provider._storage,
-            "download",
-            side_effect=RuntimeError("download failed"),
-        ):
-            with pytest.raises(ProviderError, match="Failed to clone repository"):
-                provider.clone_and_checkout("my-repo", "/tmp/target", branch="dev")
+def test_getbranch_valid_default_before_clone(mock_storage) -> None:
+    """get_branch returns the default branch before any clone."""
+    assert compare("eq", StorageProvider(mock_storage).get_branch(), "master")
 
-    def test_get_latest_build_reads_description_next_to_latest_archive(self) -> None:
-        """The latest build comes from description_latest.json, without downloading the archive."""
-        storage = MagicMock()
-        storage.get.return_value = '{"name": "my-repo", "build": {"branch": "dev", "commit": "abc123"}}'
-        provider = StorageProvider(storage=storage)
 
-        build = provider.get_latest_build("my-repo", "dev")
+def test_getbranch_valid_branch_after_clone(
+    tmp_path: Path, mock_storage, mock_build_object_key, mock_storage_log
+) -> None:
+    """get_branch returns the branch cloned last."""
+    provider = StorageProvider(mock_storage)
+    provider.clone_and_checkout("repo", tmp_path / "repo", branch="dev")
+    assert compare("eq", provider.get_branch(), "dev")
 
-        storage.get.assert_called_once_with("dev/my-repo/description_latest.json")
-        storage.download.assert_not_called()
-        assert build is not None
-        assert build.commit == "abc123"
 
-    @pytest.mark.parametrize("content", [None, "not json"])
-    def test_get_latest_build_unknown_when_description_missing_or_invalid(self, content: str | None) -> None:
-        """A missing or unreadable description yields None, so callers fall back to downloading."""
-        storage = MagicMock()
-        storage.get.return_value = content
+def test_cloneandcheckout_valid_downloads_object_key(
+    tmp_path: Path, mock_storage, mock_build_object_key, mock_storage_log
+) -> None:
+    """The archive key is downloaded into the target's parent directory."""
+    StorageProvider(mock_storage).clone_and_checkout("repo", tmp_path / "repo", branch="dev")
+    mock_storage.download.assert_called_once_with("object/key", str(tmp_path))
 
-        assert StorageProvider(storage=storage).get_latest_build("my-repo", "dev") is None
 
-    def test_get_latest_build_wraps_storage_errors(self) -> None:
-        """A storage failure is reported as a ProviderError."""
-        storage = MagicMock()
-        storage.get.side_effect = RuntimeError("network down")
+@pytest.mark.parametrize(
+    ("branch", "commit_id", "expected_branch"),
+    [("dev", "abc", "dev"), (None, None, "master")],
+    ids=["explicit_branch_and_commit", "default_branch"],
+)
+def test_cloneandcheckout_valid_builds_key_from_branch_and_commit(
+    tmp_path: Path,
+    mock_storage,
+    mock_build_object_key,
+    mock_storage_log,
+    branch: str | None,
+    commit_id: str | None,
+    expected_branch: str,
+) -> None:
+    """The key is built from the branch (default master) and commit."""
+    StorageProvider(mock_storage).clone_and_checkout("repo", tmp_path / "repo", branch=branch, commit_id=commit_id)
+    mock_build_object_key.assert_called_once_with("repo", expected_branch, commit_id)
 
-        with pytest.raises(ProviderError, match="network down"):
-            StorageProvider(storage=storage).get_latest_build("my-repo", "dev")
 
-    def test_nexus_backend_check_remote_repository_exists(self) -> None:
-        """Test existence check uses storage.exists when available."""
+def test_cloneandcheckout_valid_creates_parent_directory(
+    tmp_path: Path, mock_storage, mock_build_object_key, mock_storage_log
+) -> None:
+    """The target's parent directory is created."""
+    target = tmp_path / "a" / "repo"
+    StorageProvider(mock_storage).clone_and_checkout("repo", str(target))
+    assert compare("eq", target.parent.is_dir(), True)
 
-        class _StorageWithExists:
-            def exists(self, key: str) -> bool:
-                raise NotImplementedError
 
-        provider = StorageProvider(storage=_StorageWithExists())
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        pytest.param(RuntimeError("download failed"), "Failed to clone repository 'repo' from storage", id="wrapped"),
+        pytest.param(ProviderError("already provider error"), "^already provider error$", id="provider_error_kept"),
+    ],
+)
+def test_cloneandcheckout_invalid_download_failure(
+    tmp_path: Path, mock_storage, mock_build_object_key, mock_storage_log, error: Exception, message: str
+) -> None:
+    """Download failures surface as ProviderError, existing ones untouched."""
+    mock_storage.download.side_effect = error
+    with pytest.raises(ProviderError, match=message):
+        StorageProvider(mock_storage).clone_and_checkout("repo", tmp_path / "repo")
 
-        with patch.object(provider._storage, "exists", return_value=True) as mock_exists:
-            assert provider.remote_exists("my-repo") is True
-            mock_exists.assert_called_once_with(
-                "master/my-repo/my-repo_latest.tar.gz"
-            )
 
-    def test_get_branch_returns_default_before_clone(self) -> None:
-        """Test get_branch returns default branch before clone."""
-        provider = StorageProvider(storage=MagicMock())
-        assert provider.get_branch() == "master"
+def test_getlatestbuild_valid_reads_description_key(
+    mock_storage, mock_product, mock_build_latest_description_key, mock_storage_log
+) -> None:
+    """The description published next to the archive is read."""
+    StorageProvider(mock_storage).get_latest_build("repo", "dev")
+    mock_storage.get.assert_called_once_with("description/key")
 
-    def test_branches_defaults_to_empty_list(self) -> None:
-        """Test that self.branches defaults to the class-level empty fallback list."""
-        provider = StorageProvider(storage=MagicMock())
-        assert provider.branches == []
 
-    def test_branches_can_be_overridden(self) -> None:
-        """Test that an explicit branches argument overrides the class default."""
-        provider = StorageProvider(storage=MagicMock(), branches=["release", "stable"])
-        assert provider.branches == ["release", "stable"]
+def test_getlatestbuild_valid_default_branch_is_master(
+    mock_storage, mock_product, mock_build_latest_description_key, mock_storage_log
+) -> None:
+    """The branch defaults to master."""
+    StorageProvider(mock_storage).get_latest_build("repo")
+    mock_build_latest_description_key.assert_called_once_with("repo", "master")
 
-    def test_s3_backend_clone_calls_download(self) -> None:
-        """Test S3 clone invokes storage.download with the expected key."""
-        mock_bucket = MagicMock()
-        provider = StorageProvider(storage=mock_bucket)
 
-        provider.clone_and_checkout("my-repo", "/tmp/target", branch="master")
-        mock_bucket.download.assert_called_once_with(
-            "master/my-repo/my-repo_latest.tar.gz",
-            str(Path("/tmp/target").parent),
-        )
+def test_getlatestbuild_valid_returns_parsed_build(
+    mock_storage, mock_product, mock_build_latest_description_key, mock_storage_log
+) -> None:
+    """The build of the parsed description is returned."""
+    mock_storage.get.return_value = "{}"
+    build = StorageProvider(mock_storage).get_latest_build("repo", "dev")
+    assert compare("is", build, mock_product.from_json.return_value.build)
 
-    def test_s3_check_remote_repository_exists(self) -> None:
-        """Test S3 existence check uses storage get when exists is unavailable."""
-        mock_bucket = MagicMock(spec=["get"])
-        mock_bucket.get.return_value = "content"
-        provider = StorageProvider(storage=mock_bucket)
 
-        assert provider.remote_exists("my-repo") is True
-        mock_bucket.get.assert_called_once_with(
-            "master/my-repo/my-repo_latest.tar.gz"
-        )
+@pytest.mark.parametrize(
+    ("content", "error"),
+    [
+        pytest.param(None, None, id="missing_description"),
+        pytest.param("not json", ValueError("bad"), id="value_error"),
+        pytest.param("not json", TypeError("bad"), id="type_error"),
+    ],
+)
+def test_getlatestbuild_valid_unknown_build_is_none(
+    mock_storage, mock_product, mock_build_latest_description_key, mock_storage_log, content, error
+) -> None:
+    """A missing or unreadable description yields None."""
+    mock_storage.get.return_value = content
+    mock_product.from_json.side_effect = error
+    assert compare("is", StorageProvider(mock_storage).get_latest_build("repo", "dev"), None)
 
-    def test_nexus_check_remote_repository_exists_exception(self) -> None:
-        """Test existence check returns False when storage raises."""
 
-        class _StorageWithExists:
-            def exists(self, key: str) -> bool:
-                raise NotImplementedError
+def test_getlatestbuild_invalid_storage_error_wrapped(
+    mock_storage, mock_product, mock_build_latest_description_key, mock_storage_log
+) -> None:
+    """A storage failure is reported as a ProviderError."""
+    mock_storage.get.side_effect = RuntimeError("network down")
+    with pytest.raises(ProviderError, match="network down"):
+        StorageProvider(mock_storage).get_latest_build("repo", "dev")
 
-        provider = StorageProvider(storage=_StorageWithExists())
 
-        with patch.object(
-            provider._storage, "exists", side_effect=RuntimeError("check failed")
-        ):
-            assert provider.remote_exists("my-repo") is False
+@pytest.mark.parametrize(
+    ("outcome", "expected"),
+    [(True, True), (False, False), (RuntimeError("check failed"), False)],
+    ids=["exists", "missing", "error"],
+)
+def test_remoteexists_valid_uses_exists_when_available(
+    make_exists_storage, mock_build_object_key, mock_storage_log, outcome: object, expected: bool  # noqa: FBT001
+) -> None:
+    """A backend exposing ``exists`` is asked directly; errors mean False."""
+    assert compare("eq", StorageProvider(make_exists_storage(outcome)).remote_exists("repo"), expected)
 
-    def test_nexus_clone_creates_target_directory(self) -> None:
-        """Test clone creates the target parent directory."""
-        provider = StorageProvider(storage=MagicMock())
 
-        with patch.object(provider._storage, "download"):
-            with tempfile.TemporaryDirectory() as temp_dir:
-                target = Path(temp_dir) / "my-repo"
-                provider.clone_and_checkout("my-repo", target, branch="main")
-                assert target.parent.exists()
+def test_remoteexists_valid_passes_object_key_to_exists(make_exists_storage, mock_build_object_key, mock_storage_log) -> None:
+    """The master archive key is checked."""
+    storage = make_exists_storage(True)
+    StorageProvider(storage).remote_exists("repo")
+    assert compare("eq", storage.calls, ["object/key"])
+
+
+@pytest.mark.parametrize(("content", "expected"), [("content", True), (None, False)])
+def test_remoteexists_valid_falls_back_to_get(
+    mock_storage, mock_build_object_key, mock_storage_log, content: str | None, expected: bool  # noqa: FBT001
+) -> None:
+    """Without ``exists`` the object is read; existing means non-None."""
+    mock_storage.get.return_value = content
+    assert compare("eq", StorageProvider(mock_storage).remote_exists("repo"), expected)
+
+
+def test_remoteexists_valid_get_failure_is_false(mock_storage, mock_build_object_key, mock_storage_log) -> None:
+    """A failing read means the repository does not exist."""
+    mock_storage.get.side_effect = RuntimeError("down")
+    assert compare("eq", StorageProvider(mock_storage).remote_exists("repo"), False)  # noqa: FBT003

@@ -9,36 +9,23 @@ from utils.utils_for_unit_tests import compare
 
 
 @pytest.mark.parametrize(
-    "params, expected_secret",
-    [
-        ({"username": "u", "password": SecretStr("p")}, "dTpw"),
-        ({"username": "git", "password": SecretStr("token")}, "Z2l0OnRva2Vu"),
-    ],
+    "username, password, expected",
+    [("u", "p", "dTpw"), ("git", "token", "Z2l0OnRva2Vu")],
 )
-def test_encodesecret_valid_base64_credentials(params: dict, expected_secret: str) -> None:
-    auth = BasicAuth(**params)
-    assert compare("eq", auth.secret.get_secret_value(), expected_secret)
+def test_encodesecret_valid_base64_credentials(username: str, password: str, expected: str) -> None:
+    auth = BasicAuth(username=username, password=SecretStr(password))
+    assert compare("eq", auth.secret.get_secret_value(), expected)
 
 
-@pytest.mark.parametrize(
-    "params, expected",
-    [
-        (
-            {"username": "u", "password": SecretStr("p")},
-            {"username": "u", "password": "p", "header": "Basic dTpw"},
-        ),
-        (
-            {"username": "git", "password": SecretStr("token")},
-            {"username": "git", "password": "token", "header": "Basic Z2l0OnRva2Vu"},
-        ),
-    ],
-)
-def test_basicauth_valid_exposes_credentials_and_header(params: dict, expected: dict) -> None:
-    auth = BasicAuth(**params)
-    kwargs = auth.remote_kwargs()
-    assert compare("eq", kwargs["username"], expected["username"])
-    assert compare("eq", kwargs["password"], expected["password"])
-    assert compare("eq", auth.header_value, expected["header"])
+@pytest.mark.parametrize("key, expected", [("username", "git"), ("password", "token")])
+def test_remotekwargs_valid_exposes_plain_credentials(key: str, expected: str) -> None:
+    auth = BasicAuth(username="git", password=SecretStr("token"))
+    assert compare("eq", auth.remote_kwargs()[key], expected)
+
+
+def test_headervalue_valid_uses_basic_prefix() -> None:
+    auth = BasicAuth(username="u", password=SecretStr("p"))
+    assert compare("eq", auth.header_value, "Basic dTpw")
 
 
 def test_authflow_valid_sets_basic_authorization_header() -> None:
@@ -54,7 +41,9 @@ def test_authflow_valid_sets_basic_authorization_header() -> None:
         ({"username": "", "password": SecretStr("p")}, ValidationError),
         ({"password": SecretStr("p")}, ValidationError),
         ({"username": "u"}, ValidationError),
+        ({"username": "u", "password": SecretStr("")}, ValidationError),
     ],
+    ids=["empty-username", "missing-username", "missing-password", "empty-password"],
 )
 def test_basicauth_invalid_rejects_bad_input(params: dict, expected: type[BaseException]) -> None:
     with pytest.raises(expected):
