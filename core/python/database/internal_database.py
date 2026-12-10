@@ -77,8 +77,8 @@ class InternalDatabase:
         dump_database(self.__settings, path)
         return True
 
-    def destroy(self) -> None:
-        """Stop the local PostgreSQL server, then delete its data directory.
+    def stop(self) -> None:
+        """Stop the local PostgreSQL server if it is running.
 
         Raises:
             PostgresClusterError: If the server is still running after being stopped.
@@ -89,8 +89,32 @@ class InternalDatabase:
             if postgres_cluster.is_running(self.__settings):
                 msg = f"PostgreSQL server for '{self.__settings.pg_data}' is still running after 'pg_ctl stop'."
                 raise postgres_cluster.PostgresClusterError(msg)
+
+    def destroy(self) -> None:
+        """Stop the local PostgreSQL server, then delete its data directory.
+
+        Raises:
+            PostgresClusterError: If the server is still running after being stopped.
+
+        """
+        self.stop()
         if self.__settings.pg_data.exists():
             shutil.rmtree(self.__settings.pg_data)
+
+    def restore(self, path: Path) -> None:
+        """Replace the database content with a SQL dump, the way 'restore_db.sh' does it.
+
+        The cluster, role and database are created first if missing; the server
+        is left running.
+
+        Args:
+            path: Plain SQL dump of the database ('dump_db.sh').
+
+        """
+        self.prepare()
+        # The dump re-creates the 'public' schema, which the application role owns.
+        drop_owned_objects(self.__settings)
+        execute_sql_file(self.__settings, path)
 
     def data_major_version(self) -> str | None:
         """Return the PostgreSQL major version the data directory was initialized by.
@@ -127,10 +151,7 @@ class InternalDatabase:
             raise FileExistsError(msg)
         settings.pg_data.rename(previous_data)
         try:
-            self.prepare()
-            # The dump re-creates the 'public' schema, which the application role owns.
-            drop_owned_objects(settings)
-            execute_sql_file(settings, backup_path)
+            self.restore(backup_path)
         finally:
             postgres_cluster.stop(settings)
 

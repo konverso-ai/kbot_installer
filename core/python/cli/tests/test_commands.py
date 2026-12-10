@@ -1514,10 +1514,10 @@ class TestUninstallCommand:
 
     @patch("cli.commands.create_database")
     @patch("cli.commands.run_kbot_command")
-    def test_uninstall_backs_up_stops_destroys_and_removes_workarea_in_order(
+    def test_uninstall_stops_backs_up_destroys_and_removes_workarea_in_order(
         self, mock_run_kbot_command, mock_create_database, tmp_path
     ) -> None:
-        """'--backup-file ~' backs up into '~', then stops kbot, destroys the database, and removes the workarea."""
+        """'--all --backup-file ~' stops kbot, backs up into '~', then destroys the database and removes the workarea."""
         workarea_dir = self._make_workarea(tmp_path)
         mock_create_database.return_value.backup.return_value = True
         manager = MagicMock()
@@ -1526,7 +1526,7 @@ class TestUninstallCommand:
         manager.attach_mock(mock_create_database.return_value.destroy, "destroy")
 
         result = self.runner.invoke(
-            cli, ["uninstall", "--workarea-dir", str(workarea_dir), "--backup-file", "~", "--yes"]
+            cli, ["uninstall", "--workarea-dir", str(workarea_dir), "--backup-file", "~", "--all", "--yes"]
         )
 
         assert result.exit_code == 0, result.output
@@ -1539,7 +1539,7 @@ class TestUninstallCommand:
             workarea_path=workarea_dir,
             pg_dir=tmp_path / "pg",
         )
-        assert [c[0] for c in manager.mock_calls] == ["backup", "run_kbot_command", "destroy"]
+        assert [c[0] for c in manager.mock_calls] == ["run_kbot_command", "backup", "destroy"]
         backup_path = mock_create_database.return_value.backup.call_args.args[0]
         assert backup_path.parent == (tmp_path / "home").resolve()
         assert re.fullmatch(r"dump_\d{8}_\d{6}\.sql", backup_path.name)
@@ -1566,10 +1566,10 @@ class TestUninstallCommand:
     def test_uninstall_without_backup_file_skips_dump(
         self, mock_run_kbot_command, mock_create_database, tmp_path
     ) -> None:
-        """Without --backup-file, everything is removed without dumping the database."""
+        """Without --backup-file, '--all' removes everything without dumping the database."""
         workarea_dir = self._make_workarea(tmp_path)
 
-        result = self.runner.invoke(cli, ["uninstall", "--workarea-dir", str(workarea_dir), "--yes"])
+        result = self.runner.invoke(cli, ["uninstall", "--workarea-dir", str(workarea_dir), "--all", "--yes"])
 
         assert result.exit_code == 0, result.output
         assert "will NOT be backed up" in result.output
@@ -1606,7 +1606,7 @@ class TestUninstallCommand:
         mock_create_database.return_value.backup.return_value = False
 
         result = self.runner.invoke(
-            cli, ["uninstall", "--workarea-dir", str(workarea_dir), "--backup-file", "~", "--yes"]
+            cli, ["uninstall", "--workarea-dir", str(workarea_dir), "--backup-file", "~", "--all", "--yes"]
         )
 
         assert result.exit_code == 0, result.output
@@ -1616,10 +1616,10 @@ class TestUninstallCommand:
 
     @patch("cli.commands.create_database")
     @patch("cli.commands.run_kbot_command")
-    def test_uninstall_keeps_everything_when_backup_fails(
+    def test_uninstall_removes_nothing_when_backup_fails(
         self, mock_run_kbot_command, mock_create_database, tmp_path
     ) -> None:
-        """If the backup fails, kbot is not stopped and nothing is removed."""
+        """If the backup fails, kbot stays stopped and nothing is removed."""
         workarea_dir = self._make_workarea(tmp_path)
         mock_create_database.return_value.backup.side_effect = RuntimeError("pg_dump failed")
 
@@ -1629,7 +1629,7 @@ class TestUninstallCommand:
 
         assert result.exit_code != 0
         assert "Error uninstalling workarea: pg_dump failed" in result.output
-        mock_run_kbot_command.assert_not_called()
+        mock_run_kbot_command.assert_called_once_with(workarea_dir, "stop")
         mock_create_database.return_value.destroy.assert_not_called()
         assert workarea_dir.exists()
 
@@ -1682,7 +1682,7 @@ class TestUninstallCommand:
         """Without --yes, confirming the prompt runs the uninstallation."""
         workarea_dir = self._make_workarea(tmp_path)
 
-        result = self.runner.invoke(cli, ["uninstall", "--workarea-dir", str(workarea_dir)], input="y\n")
+        result = self.runner.invoke(cli, ["uninstall", "--workarea-dir", str(workarea_dir), "--all"], input="y\n")
 
         assert result.exit_code == 0, result.output
         mock_create_database.return_value.destroy.assert_called_once_with()
@@ -1715,7 +1715,7 @@ class TestUninstallCommand:
         (workarea_dir / "var").mkdir(parents=True)
         (workarea_dir / "var" / "products.json").write_text("[]")
 
-        result = self.runner.invoke(cli, ["uninstall", "--workarea-dir", str(workarea_dir), "--yes"])
+        result = self.runner.invoke(cli, ["uninstall", "--workarea-dir", str(workarea_dir), "--all", "--yes"])
 
         assert result.exit_code == 0, result.output
         mock_run_kbot_command.assert_called_once_with(workarea_dir, "stop")
@@ -1730,7 +1730,7 @@ class TestUninstallCommand:
         workarea_dir = self._make_workarea(tmp_path)
         mock_run_kbot_command.side_effect = RuntimeError("stop failed")
 
-        result = self.runner.invoke(cli, ["uninstall", "--workarea-dir", str(workarea_dir), "--yes"])
+        result = self.runner.invoke(cli, ["uninstall", "--workarea-dir", str(workarea_dir), "--all", "--yes"])
 
         assert result.exit_code == 0, result.output
         assert "Warning: stop failed" in result.output
@@ -1746,7 +1746,7 @@ class TestUninstallCommand:
         workarea_dir = self._make_workarea(tmp_path)
         mock_create_database.return_value.destroy.side_effect = RuntimeError("still running")
 
-        result = self.runner.invoke(cli, ["uninstall", "--workarea-dir", str(workarea_dir), "--yes"])
+        result = self.runner.invoke(cli, ["uninstall", "--workarea-dir", str(workarea_dir), "--all", "--yes"])
 
         assert result.exit_code != 0
         assert "Error uninstalling workarea: still running" in result.output
@@ -1822,7 +1822,7 @@ class TestUpgradeCommand:
         return calls
 
     def test_upgrade_runs_steps_in_order(self, dirs, mocks) -> None:
-        """Backup, stop, products, relink, requirements, DB scripts, load and restart run in that order."""
+        """Stop, backup, products, relink, requirements, DB scripts, load and restart run in that order."""
         installer_dir, workarea_dir = dirs
 
         result = self.runner.invoke(cli, self._args(installer_dir, workarea_dir, "-p", "site", "-v", "2026.01", "-y"))
@@ -1830,7 +1830,7 @@ class TestUpgradeCommand:
         assert result.exit_code == 0, result.output
         mocks.InstallerUpgradable.assert_called_once_with(
             installer_path=installer_dir,
-            storage_backend=StorageBackendEnum.NEXUS,
+            storage_backend=StorageBackendEnum.AZURE,
             product="site",
             version="2026.01",
             bundle=None,
@@ -1840,11 +1840,11 @@ class TestUpgradeCommand:
             verbose=False,
         )
         calls = self._script_calls(mocks)
-        assert calls[1][:2] == ("dump_db.sh", "-f")
-        assert re.fullmatch(re.escape(str(installer_dir.resolve())) + r"/backup_\d{8}_\d{6}\.sql", calls[1][2])
-        assert calls[:1] + calls[2:] == [
-            ("pg.sh", "start"),
+        assert calls[2][:2] == ("dump_db.sh", "-f")
+        assert re.fullmatch(re.escape(str(installer_dir.resolve())) + r"/backup_\d{8}_\d{6}\.sql", calls[2][2])
+        assert calls[:2] + calls[3:] == [
             ("kbot.sh", "stop"),
+            ("pg.sh", "start"),
             ("apply",),
             ("relink",),
             ("requirements",),
@@ -1915,7 +1915,7 @@ class TestUpgradeCommand:
         )
 
         assert result.exit_code == 0, result.output
-        dump = self._script_calls(mocks)[1]
+        dump = self._script_calls(mocks)[2]
         assert re.fullmatch(re.escape(str(installer_dir.resolve())) + r"/backup_\d{8}_\d{6}\.sql", dump[2])
 
     def test_upgrade_declined_backup_skips_dump(self, dirs, mocks) -> None:
@@ -1983,8 +1983,7 @@ class TestUpgradeCommand:
         backup_path, previous_data = mock_rebuild.call_args.args
         assert backup_path == backup.resolve()
         assert re.fullmatch(re.escape(str(pg_data.parent)) + r"/db_pg11_\d{8}_\d{6}", str(previous_data))
-        assert self._script_calls(mocks)[2:] == [
-            ("kbot.sh", "stop"),
+        assert self._script_calls(mocks)[3:] == [
             ("apply",),
             ("relink",),
             ("requirements",),

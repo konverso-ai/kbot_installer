@@ -1,6 +1,7 @@
 """Run workarea 'bin/' scripts ('kbot.sh' subcommands, DB upgrade scripts), the data load and the license check."""
 
 import subprocess
+from collections.abc import Iterable
 from pathlib import Path
 
 from utils.Logger import logger
@@ -98,3 +99,51 @@ def run_kbot_load(workarea_path: Path, *options: str) -> None:
 
     """
     run_workarea_script(workarea_path, "core.sh", "load", *options)
+
+
+# Same steps as kbot's 'Load._init_loading', without loading any object ('import Bot' avoids a circular import).
+_PERSIST_PRODUCTS = (
+    "import Bot\n"
+    "from common.Product import ProductList\n"
+    "from utils.settings.base import Settings\n"
+    "Settings().Load()\n"
+    "ProductList().populate()\n"
+    "ProductList().persist()\n"
+)
+
+
+def persist_products(workarea_path: Path) -> None:
+    """Record the workarea's products and their versions in the 'products' table, without loading any data.
+
+    'upgrade_patch.sh' and 'bin/upgrade.sh' read the installed versions from
+    this table, which only 'kbot.sh load' refreshes otherwise: without it, the
+    upgrade patches would be applied again.
+
+    Args:
+        workarea_path: Workarea directory holding 'bin/python.sh'.
+
+    Raises:
+        RuntimeError: If the command exits with a non-zero status.
+
+    """
+    run_workarea_script(workarea_path, "python.sh", "-c", _PERSIST_PRODUCTS)
+
+
+def convert_product_settings(workarea_path: Path, installer_path: Path, products: Iterable[str]) -> None:
+    """Convert the 'conf/kbot.conf' of products into the 'conf/kbot.json' kbot reads from 2026.01 on.
+
+    Runs kbot's own converter ('core/python/tools/extract_settings.py'), which
+    types each value from its variable definition and keeps the variables
+    without one as plain values.
+
+    Args:
+        workarea_path: Workarea directory holding 'bin/python.sh' and the converter.
+        installer_path: Installer directory holding the products.
+        products: Names of the products to convert.
+
+    Raises:
+        RuntimeError: If the command exits with a non-zero status.
+
+    """
+    converter = workarea_path / "core" / "python" / "tools" / "extract_settings.py"
+    run_workarea_script(workarea_path, "python.sh", str(converter), "--installer-root", str(installer_path), *products)
