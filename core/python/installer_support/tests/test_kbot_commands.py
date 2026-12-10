@@ -5,7 +5,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from installer_support.kbot_commands import run_kbot_command, run_kbot_load, run_workarea_script, validate_license
+from installer_support.kbot_commands import (
+    convert_product_settings,
+    persist_products,
+    run_kbot_command,
+    run_kbot_load,
+    run_workarea_script,
+    validate_license,
+)
 
 
 class TestRunWorkareaScript:
@@ -102,3 +109,42 @@ class TestRunKbotLoad:
             pytest.raises(RuntimeError, match="load --profiles"),
         ):
             run_kbot_load(tmp_path, "--profiles")
+
+
+class TestPersistProducts:
+    """Tests for persist_products."""
+
+    def test_persistproducts_valid_persists_the_product_list_without_loading(self, tmp_path: Path) -> None:
+        with patch(
+            "installer_support.kbot_commands.subprocess.run",
+            return_value=MagicMock(returncode=0),
+        ) as mock_run:
+            persist_products(tmp_path)
+
+        [cmd] = mock_run.call_args.args
+        assert cmd[:2] == [str(tmp_path / "bin" / "python.sh"), "-c"]
+        assert "ProductList().populate()\nProductList().persist()" in cmd[2]
+        assert "load_products" not in cmd[2]
+
+
+class TestConvertProductSettings:
+    """Tests for convert_product_settings."""
+
+    def test_convertproductsettings_valid_runs_kbot_converter_on_the_products(self, tmp_path: Path) -> None:
+        with patch(
+            "installer_support.kbot_commands.subprocess.run",
+            return_value=MagicMock(returncode=0),
+        ) as mock_run:
+            convert_product_settings(tmp_path / "work", tmp_path / "installer", ["site-a", "site-b"])
+
+        mock_run.assert_called_once_with(
+            [
+                str(tmp_path / "work" / "bin" / "python.sh"),
+                str(tmp_path / "work" / "core" / "python" / "tools" / "extract_settings.py"),
+                "--installer-root",
+                str(tmp_path / "installer"),
+                "site-a",
+                "site-b",
+            ],
+            check=False,
+        )
