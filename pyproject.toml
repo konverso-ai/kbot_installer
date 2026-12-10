@@ -22,7 +22,6 @@ dependencies = [
     "pydantic-settings",
     "python-dotenv",
     "python-json-logger",
-    "requests",
     "rich",
     "tomlkit>=0.15.0",
     "tqdm",
@@ -98,9 +97,6 @@ dev = [
 [tool.deptry]
 extend_exclude = [
     "installer_tests",
-    "core/python/utils/setup_workarea.py",
-    "core/python/utils/kbot.py",
-    "core/python/utils/deps.py",
 ]
 known_first_party = [
     "auth",
@@ -144,8 +140,6 @@ exclude = [
     "core/python/**/tests/**",
     "core/python/installer_tests/**",
     "core/python/git/versioner/examples.py",
-    "core/python/utils/setup_workarea.py",
-    "core/python/utils/kbot.py",
     "core/python/interactivity/**",
 ]
 
