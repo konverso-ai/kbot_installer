@@ -70,6 +70,10 @@ _srcfile = os.path.normcase(normalize_level.__code__.co_filename)
 class KbotLogger(logging.Logger):
     """Logger for Kbot."""
 
+    # `opentelemetry.trace`, set by kbot's `utils.tracing.init()` while kbot tracing is on: records then carry the
+    # current span's ids. Never imported here (other libraries load it whether or not kbot traces).
+    otel_trace: Any = None
+
     def __init__(self, name: str, level: int = logging.NOTSET) -> None:
         """Initialize the logger with empty package filters and registries.
 
@@ -161,6 +165,12 @@ class KbotLogger(logging.Logger):
 
         merged_extra = dict(extra or {})
         merged_extra["package"] = package
+        otel_trace = self.otel_trace
+        if otel_trace is not None:
+            ctx = otel_trace.get_current_span().get_span_context()
+            if ctx.is_valid:
+                merged_extra["trace_id"] = format(ctx.trace_id, "032x")
+                merged_extra["span_id"] = format(ctx.span_id, "016x")
         super()._log(
             level,
             msg,
@@ -475,7 +485,7 @@ class KbotFormatter(logging.Formatter):
     def __init__(self) -> None:
         """Initialize the formatter with the Kbot log line layout."""
         super().__init__(
-            "%(asctime)s - %(kmodule)s::%(funcName)s(%(lineno)s) - %(package)s - %(levelname)s - %(threadName)s - %(message)s"
+            "%(asctime)s - %(kmodule)s::%(funcName)s(%(lineno)s) - %(package)s - %(levelname)s - %(threadName)s%(trace)s - %(message)s"
         )
 
     @override
@@ -484,6 +494,8 @@ class KbotFormatter(logging.Formatter):
         # Records from non-kbot loggers (uvicorn) carry no package
         if not hasattr(record, "package"):
             record.package = record.name
+        trace_id = getattr(record, "trace_id", None)
+        record.trace = f" - trace_id={trace_id} span_id={getattr(record, 'span_id', '')}" if trace_id else ""
         return super().format(record)
 
 
