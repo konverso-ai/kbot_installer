@@ -1206,8 +1206,9 @@ def upgrade(
     1. Check the installer, without modifying it: symlinked or locally built
        products (kept as they are with --force), and git working copies with
        uncommitted changes or with none of the branches below, cancel the upgrade.
-    2. Back up the database ('bin/dump_db.sh').
-    3. Stop kbot ('kbot.sh stop').
+    2. Stop kbot ('kbot.sh stop'), so that nothing writes to the database while
+       it is backed up.
+    3. Back up the database ('bin/dump_db.sh').
     4. Check out each git working copy on the first branch it has among
        '-B/--branch', 'release-<version>-dev' and its default branch (origin's
        HEAD, else 'master'), download the storage products again, and remove
@@ -1228,9 +1229,10 @@ def upgrade(
     change), the installation is rebuilt instead, with '-p' and '-v':
 
     \b
-    1. Back up the database ('bin/dump_db.sh') into '--backup-file' (default:
-       '<installer-dir>/../backup_<timestamp>.sql'), unless --from-dump.
-    2. Stop kbot, then move '<installer-dir>' to '<installer-dir>.<old version>'.
+    1. Stop kbot, then back up the database ('bin/dump_db.sh') into
+       '--backup-file' (default: '<installer-dir>/../backup_<timestamp>.sql'),
+       unless --from-dump.
+    2. Move '<installer-dir>' to '<installer-dir>.<old version>'.
     3. Remove the workarea files, except 'var/' (indexed files, caches, models).
     4. Copy the site products of the previous installer, then install '-p' at
        '-v' (download, workarea, python requirements), converting the copied
@@ -1474,12 +1476,14 @@ def _upgrade_legacy(
 
     moved = False
     try:
+        # Stopped first: indexations or conversations writing during the dump would leave it inconsistent.
+        _stop_kbot(workarea_path)
         if from_dump is None:
             run_workarea_script(workarea_path, "pg.sh", "start")
             click.echo(f"Backing up database to '{dump}'...")
             run_workarea_script(workarea_path, "dump_db.sh", "-f", str(dump))
-
-        _stop_kbot(workarea_path, old_db)
+        if isinstance(old_db, InternalDatabase):
+            old_db.stop()
 
         click.echo(f"Moving '{installer_path}' to '{previous}'...")
         installer_path.rename(previous)
@@ -1568,12 +1572,14 @@ def _resolve_legacy_dump(
     return dump
 
 
-def _stop_kbot(workarea_path: Path, db: DatabaseBackend) -> None:
-    """Stop the kbot services and the internal database server, warning when 'kbot.sh stop' fails.
+def _stop_kbot(workarea_path: Path) -> None:
+    """Stop the kbot services, warning when 'kbot.sh stop' fails.
+
+    The upgrade goes on: 'upgrade_db.sh' itself refuses to run while core or Apache are still up,
+    and 'uninstall' stops the internal database explicitly.
 
     Args:
         workarea_path: Workarea directory holding 'bin/kbot.sh'.
-        db: Database backend of the workarea.
 
     """
     click.echo("Stopping kbot services...")
@@ -1581,8 +1587,6 @@ def _stop_kbot(workarea_path: Path, db: DatabaseBackend) -> None:
         run_kbot_command(workarea_path, "stop")
     except (RuntimeError, OSError) as e:
         click.echo(f"Warning: {e}", err=True)
-    if isinstance(db, InternalDatabase):
-        db.stop()
 
 
 def _check_legacy_upgrade_options(
@@ -1811,17 +1815,12 @@ def _run_upgrade(
         from_dump: Dump to restore instead of keeping (or rebuilding) the current database.
 
     """
+    # Stopped first: indexations or conversations writing during the dump would leave it inconsistent.
+    _stop_kbot(workarea_path)
     if backup_path is not None:
         run_workarea_script(workarea_path, "pg.sh", "start")
         click.echo(f"Backing up database to '{backup_path}'...")
         run_workarea_script(workarea_path, "dump_db.sh", "-f", str(backup_path))
-
-    click.echo("Stopping kbot services...")
-    try:
-        run_kbot_command(workarea_path, "stop")
-    except (RuntimeError, OSError) as e:
-        # 'upgrade_db.sh' itself refuses to run if core/apache are still up.
-        click.echo(f"Warning: {e}", err=True)
 
     outcome = upgradable.apply()
     if outcome.added:
@@ -2252,8 +2251,8 @@ def uninstall(
 ) -> None:
     """Uninstall a kbot workarea: stop its services, then remove its files.
 
-    Dumps the database into '--backup-file' (only when given) and runs
-    'bin/kbot.sh stop'. By default, the workarea files are removed except
+    Runs 'bin/kbot.sh stop', then dumps the database into '--backup-file'
+    (only when given). By default, the workarea files are removed except
     'var/' (indexed files, caches, models and the internal database 'var/db',
     whose server is stopped), so that a new installation can reuse them
     ('install --from-dump'). The options can be combined:
@@ -2304,18 +2303,12 @@ def uninstall(
             pg_dir=pg_dir,
         )
 
-        # Back up first, while kbot (and its database) may still be running.
+        # Stopped first: indexations or conversations writing during the dump would leave it inconsistent.
+        _stop_kbot(workarea_path)
         if backup_path is not None:
             click.echo(f"Backing up database to '{backup_path}'...")
             if not db.backup(backup_path):
                 click.echo("Warning: no database found, nothing to back up.", err=True)
-
-        click.echo("Stopping kbot services...")
-        try:
-            run_kbot_command(workarea_path, "stop")
-        except (RuntimeError, OSError) as e:
-            # Like 'uninstall.sh', keep going: the database is stopped explicitly below.
-            click.echo(f"Warning: {e}", err=True)
 
         if drop_db:
             click.echo("Removing database...")

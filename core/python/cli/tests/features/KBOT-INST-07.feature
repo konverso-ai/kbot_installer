@@ -119,12 +119,12 @@ Feature: KBOT-INST-07 Uninstallation
     Then the output contains "The database will first be backed up to '<file>'."
     And the output contains, in order:
       | line                                |
-      | Backing up database to '<file>'...  |
       | Stopping kbot services...           |
+      | Backing up database to '<file>'...  |
     And the command ran, in order:
       | command                                                                                                       |
-      | /opt/pgsql/bin/pg_dump -h localhost -p 5432 -U kbot_db_user --no-privileges --no-owner -n public -f <file> kbot_db |
       | /home/kbot/work/bin/kbot.sh stop                                                                              |
+      | /opt/pgsql/bin/pg_dump -h localhost -p 5432 -U kbot_db_user --no-privileges --no-owner -n public -f <file> kbot_db |
     And the file "<file>" contains "CREATE TABLE existing_data"
     And "/home/kbot/work" no longer exists
     And the exit code is 0
@@ -184,8 +184,7 @@ Feature: KBOT-INST-07 Uninstallation
     And the program "pg_dump" fails with "pg_dump: error: permission denied for table existing_data"
     When the operator runs "kbot-installer uninstall -w /home/kbot/work --backup-file /home/kbot/backups/kbot.sql -y"
     Then the error output contains "Error uninstalling workarea: Failed to dump database 'kbot_db' to /home/kbot/backups/kbot.sql: pg_dump: error: permission denied for table existing_data"
-    And the output does not contain "Stopping kbot services..."
-    And the command did not run "kbot.sh"
+    And the command ran "/home/kbot/work/bin/kbot.sh stop"
     And the file "/home/kbot/work/var/products.json" contains "[]"
     And the file "/home/kbot/work/var/db/PG_VERSION" contains "16"
     And the internal PostgreSQL server of "/home/kbot/work" is running on port 5432

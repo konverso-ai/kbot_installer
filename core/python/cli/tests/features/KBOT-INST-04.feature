@@ -30,9 +30,9 @@ Feature: KBOT-INST-04 Release upgrade
     And the file "/home/kbot/dev/installer/kbot/description.json" contains "c0ffee0003"
     And the command ran, in order:
       | command                                                               |
+      | /home/kbot/dev/work/bin/kbot.sh stop                                  |
       | /home/kbot/dev/work/bin/pg.sh start                                   |
       | /home/kbot/dev/work/bin/dump_db.sh -f /home/kbot/dev/installer/backup_ |
-      | /home/kbot/dev/work/bin/kbot.sh stop                                  |
       | /home/kbot/dev/work/bin/upgrade_db.sh                                 |
       | /home/kbot/dev/work/bin/upgrade_patch.sh                              |
       | /home/kbot/dev/work/bin/kbot.sh load                                  |
@@ -236,9 +236,9 @@ Feature: KBOT-INST-04 Release upgrade
     And the output contains "Backing up database to '/home/kbot/dev/installer/backup_"
     And the command ran, in order:
       | command                                                               |
+      | /home/kbot/dev/work/bin/kbot.sh stop                                  |
       | /home/kbot/dev/work/bin/pg.sh start                                   |
       | /home/kbot/dev/work/bin/dump_db.sh -f /home/kbot/dev/installer/backup_ |
-      | /home/kbot/dev/work/bin/kbot.sh stop                                  |
     And the exit code is 0
 
   @since-2026.01 @AC-KBOT-INST-04-16 @BR-28 @BR-29 @BR-30
@@ -324,8 +324,8 @@ Feature: KBOT-INST-04 Release upgrade
     And the database "kbot_db" has the table "existing_data"
     And the command ran, in order:
       | command                                                                                                                                                            |
-      | /home/kbot/dev/work/bin/dump_db.sh -f /home/kbot/dev/installer/backup_                                                                                             |
       | /home/kbot/dev/work/bin/kbot.sh stop                                                                                                                               |
+      | /home/kbot/dev/work/bin/dump_db.sh -f /home/kbot/dev/installer/backup_                                                                                             |
       | /home/kbot/dev/installer/3rdparty/postgresql-16.10/bin/pg_ctl -D /home/kbot/dev/work/var/db -o -E UTF8                                                             |
       | /home/kbot/dev/installer/3rdparty/postgresql-16.10/bin/pg_ctl start -l /home/kbot/dev/work/logs/postgres.log -D /home/kbot/dev/work/var/db --silent -w -o -p5432  |
       | /home/kbot/dev/installer/3rdparty/postgresql-16.10/bin/psql -v ON_ERROR_STOP=1 -q -h localhost -p 5432 -U kbot_db_user -d kbot_db -f /home/kbot/dev/installer/backup_ |
@@ -404,9 +404,9 @@ Feature: KBOT-INST-04 Release upgrade
     And the database "kbot_db" has the table "existing_data"
     And the command ran, in order:
       | command                                                                                                                                       |
+      | /home/kbot/dev/work/bin/kbot.sh stop                                                                                                          |
       | /home/kbot/dev/work/bin/pg.sh start                                                                                                           |
       | /home/kbot/dev/work/bin/dump_db.sh -f /home/kbot/dev/backup_                                                                                  |
-      | /home/kbot/dev/work/bin/kbot.sh stop                                                                                                          |
       | /home/kbot/dev/work/bin/python.sh /home/kbot/dev/work/core/python/tools/extract_settings.py --installer-root /home/kbot/dev/installer site-qa |
       | /opt/pg16/bin/psql -v ON_ERROR_STOP=1 -q -h localhost -p 5432 -U kbot_db_user -d kbot_db -f /home/kbot/dev/backup_                            |
       | /home/kbot/dev/work/bin/upgrade_db.sh                                                                                                         |
