@@ -59,6 +59,27 @@ class TestPrepare:
             mock_database.assert_called_once_with()
 
 
+class TestRestore:
+    """Test cases for InternalDatabase.restore."""
+
+    def test_restore_valid_prepares_then_drops_owned_objects_then_loads_dump(
+        self, db: InternalDatabase, settings: InternalDbSettings, tmp_path: Path
+    ) -> None:
+        dump = tmp_path / "dump.sql"
+        manager = MagicMock()
+        with (
+            patch("database.internal_database.postgres_cluster.stop", manager.stop),
+            patch("database.internal_database.drop_owned_objects", manager.drop_owned_objects),
+            patch("database.internal_database.execute_sql_file", manager.execute_sql_file),
+            patch.object(db, "prepare", manager.prepare),
+        ):
+            db.restore(dump)
+
+        assert [name for name, _, _ in manager.mock_calls] == ["prepare", "drop_owned_objects", "execute_sql_file"]
+        manager.drop_owned_objects.assert_called_once_with(settings)
+        manager.execute_sql_file.assert_called_once_with(settings, dump)
+
+
 class TestRebuildFromBackup:
     """Test cases for InternalDatabase.rebuild_from_backup."""
 
@@ -178,9 +199,7 @@ class TestInitialize:
 class TestUpgrade:
     """Test cases for InternalDatabase.upgrade."""
 
-    def test_upgrade_valid_applies_upgrades_when_not_empty(
-        self, db: InternalDatabase
-    ) -> None:
+    def test_upgrade_valid_applies_upgrades_when_not_empty(self, db: InternalDatabase) -> None:
         with (
             patch("database.internal_database.is_database_empty", return_value=False),
             patch("database.internal_database.apply_missing_upgrades") as mock_upgrade,
@@ -217,9 +236,7 @@ class TestAdminConnect:
             )
             assert compare("eq", mock_connect.return_value.autocommit, True)  # noqa: FBT003
 
-    def test_adminconnect_valid_connects_to_given_database_when_specified(
-        self, db: InternalDatabase
-    ) -> None:
+    def test_adminconnect_valid_connects_to_given_database_when_specified(self, db: InternalDatabase) -> None:
         with patch("database.internal_database.psycopg.connect") as mock_connect:
             db._admin_connect(database="other")
 

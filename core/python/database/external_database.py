@@ -10,6 +10,7 @@ from database.utils import (
     connect,
     drop_owned_objects,
     dump_database,
+    execute_sql_file,
     is_database_empty,
 )
 
@@ -84,3 +85,14 @@ class ExternalDatabase:
         requires the external PostgreSQL server's administrator.
         """
         drop_owned_objects(self.__settings)
+
+    def restore(self, path: Path) -> None:
+        """Replace the database content with a SQL dump ('dump_db.sh', 'uninstall --backup-file').
+
+        Args:
+            path: Plain SQL dump of the database.
+
+        """
+        # The dump re-creates the 'public' schema, which the application role owns.
+        drop_owned_objects(self.__settings)
+        execute_sql_file(self.__settings, path)
