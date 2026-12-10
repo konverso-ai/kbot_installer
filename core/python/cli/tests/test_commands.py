@@ -1786,6 +1786,7 @@ class TestUpgradeCommand:
             "build_workarea",
             "WorkareaUpdatable",
             "install_product_python_requirements",
+            "_check_no_running_indexation",
         )
         manager = MagicMock()
         patchers = [patch(f"cli.commands.{name}") for name in names]

@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 import click
+import psycopg
 
 from database.base import DatabaseBackend, DbSettings
 from database.factory import build_database, create_database
@@ -1141,6 +1142,15 @@ def update(
     ),
 )
 @click.option(
+    "--ignore-indexations",
+    is_flag=True,
+    default=False,
+    help=(
+        "Upgrade even while data sources are being indexed: stopping kbot interrupts their indexation, "
+        "and they show as failed after the upgrade until they are indexed again."
+    ),
+)
+@click.option(
     "--skip-python-requirements",
     is_flag=True,
     default=False,
@@ -1191,6 +1201,7 @@ def upgrade(
     with_learn: bool = False,
     no_load: bool = False,
     from_dump: str | None = None,
+    ignore_indexations: bool = False,
     skip_python_requirements: bool = False,
     force: bool = False,
     yes: bool = False,
@@ -1206,6 +1217,8 @@ def upgrade(
     1. Check the installer, without modifying it: symlinked or locally built
        products (kept as they are with --force), and git working copies with
        uncommitted changes or with none of the branches below, cancel the upgrade.
+       So do data sources being indexed (stopping kbot would interrupt them),
+       unless --ignore-indexations or --from-dump.
     2. Stop kbot ('kbot.sh stop'), so that nothing writes to the database while
        it is backed up.
     3. Back up the database ('bin/dump_db.sh').
@@ -1231,7 +1244,8 @@ def upgrade(
     \b
     1. Stop kbot, then back up the database ('bin/dump_db.sh') into
        '--backup-file' (default: '<installer-dir>/../backup_<timestamp>.sql'),
-       unless --from-dump.
+       unless --from-dump. Data sources being indexed cancel the upgrade first,
+       as above.
     2. Move '<installer-dir>' to '<installer-dir>.<old version>'.
     3. Remove the workarea files, except 'var/' (indexed files, caches, models).
     4. Copy the site products of the previous installer, then install '-p' at
@@ -1272,6 +1286,7 @@ def upgrade(
             backup_file=backup_file,
             no_backup=no_backup,
             from_dump=dump_path,
+            ignore_indexations=ignore_indexations,
             db_port=db_port,
             db_user=db_user,
             db_password=db_password,
@@ -1315,6 +1330,10 @@ def upgrade(
     except UpgradeError as e:
         click.echo(str(e), err=True)
         raise click.Abort from e
+    if dump_path is None and not ignore_indexations:
+        _check_workarea_indexations(
+            installer_path, workarea_path, db_port=db_port, db_user=db_user, db_password=db_password, db_name=db_name
+        )
     click.echo(f"Upgrading '{installer_path}' and '{workarea_path}' to {upgradable.target}.")
     for note in upgradable.notes:
         click.echo(f"  - {note}")
@@ -1387,6 +1406,7 @@ def _upgrade_legacy(
     backup_file: str | None,
     no_backup: bool,
     from_dump: Path | None,
+    ignore_indexations: bool,
     db_port: int,
     db_user: str,
     db_password: str,
@@ -1417,6 +1437,7 @@ def _upgrade_legacy(
         backup_file: '--backup-file' value.
         no_backup: '--no-backup' flag (requires `from_dump`).
         from_dump: Dump to restore instead of dumping the current database.
+        ignore_indexations: Whether to go on while data sources are being indexed.
         db_port: Postgres port.
         db_user: Postgres user.
         db_password: Postgres password.
@@ -1429,6 +1450,7 @@ def _upgrade_legacy(
 
     Raises:
         click.UsageError: If the options cannot upgrade this installation.
+        click.ClickException: If data sources are being indexed.
         click.Abort: If a step fails after the checks.
 
     """
@@ -1447,6 +1469,21 @@ def _upgrade_legacy(
     if product is None or version is None:  # Checked above, for the type checker.
         return
 
+    # The kbot scripts of the previous installation ('dump_db.sh', 'kbot.sh') find the products through it.
+    os.environ["KBOT_INSTALLER"] = str(installer_path.resolve())
+    prepend_thirdparty_ld_library_path(installer_path)
+    old_db = create_database(
+        db_host=None,
+        db_port=db_port,
+        db_user=db_user,
+        password=db_password,
+        db_name=db_name,
+        workarea_path=workarea_path,
+        pg_dir=_resolve_pg_dir(installer_path),
+    )
+    if from_dump is None and not ignore_indexations:
+        _check_no_running_indexation(old_db)
+
     timestamp = f"{datetime.now().astimezone():%Y%m%d_%H%M%S}"
     dump = _resolve_legacy_dump(installer_path, workarea_path, backup_file, from_dump, yes=yes, timestamp=timestamp)
 
@@ -1460,19 +1497,6 @@ def _upgrade_legacy(
     )
     if not yes:
         click.confirm("Continue with upgrade?", abort=True)
-
-    # The kbot scripts of the previous installation ('dump_db.sh', 'kbot.sh') find the products through it.
-    os.environ["KBOT_INSTALLER"] = str(installer_path.resolve())
-    prepend_thirdparty_ld_library_path(installer_path)
-    old_db = create_database(
-        db_host=None,
-        db_port=db_port,
-        db_user=db_user,
-        password=db_password,
-        db_name=db_name,
-        workarea_path=workarea_path,
-        pg_dir=_resolve_pg_dir(installer_path),
-    )
 
     moved = False
     try:
@@ -1587,6 +1611,72 @@ def _stop_kbot(workarea_path: Path) -> None:
         run_kbot_command(workarea_path, "stop")
     except (RuntimeError, OSError) as e:
         click.echo(f"Warning: {e}", err=True)
+
+
+def _check_workarea_indexations(
+    installer_path: Path,
+    workarea_path: Path,
+    *,
+    db_port: int,
+    db_user: str,
+    db_password: str,
+    db_name: str,
+) -> None:
+    """Refuse to stop kbot while it indexes data sources of the workarea's internal database.
+
+    Like '_rebuild_database_on_pg_major_change', nothing is checked without a 3rdparty PostgreSQL.
+
+    Args:
+        installer_path: Installer directory, holding the 3rdparty PostgreSQL.
+        workarea_path: Workarea directory, holding the internal database.
+        db_port: Postgres port.
+        db_user: Postgres user.
+        db_password: Postgres password.
+        db_name: Postgres database name.
+
+    Raises:
+        click.ClickException: If data sources are being indexed, or if the database cannot be queried.
+
+    """
+    pg_dir = os.environ.get("PG_DIR") or resolve_pg_dir_str(installer_path)
+    if not pg_dir:
+        return
+    db = create_database(
+        db_host=None,
+        db_port=db_port,
+        db_user=db_user,
+        password=db_password,
+        db_name=db_name,
+        workarea_path=workarea_path,
+        pg_dir=Path(pg_dir),
+    )
+    _check_no_running_indexation(db)
+
+
+def _check_no_running_indexation(db: DatabaseBackend) -> None:
+    """Refuse to stop kbot while it indexes data sources.
+
+    Stopping kbot interrupts the indexation: the database keeps the data source as being
+    indexed, with part of its articles, and it shows as failed after the upgrade.
+
+    Args:
+        db: Database backend of the workarea.
+
+    Raises:
+        click.ClickException: If data sources are being indexed, or if the database cannot be queried.
+
+    """
+    try:
+        names = db.indexing_data_sources()
+    except psycopg.Error as e:
+        msg = f"Unable to check the data sources being indexed: {e}. Use --ignore-indexations to upgrade without this check."
+        raise click.ClickException(msg) from e
+    if names:
+        msg = (
+            f"Data sources are being indexed: {', '.join(names)}. Stopping kbot would interrupt their indexation, "
+            "and they would show as failed after the upgrade. Wait for the indexation to end, or use --ignore-indexations."
+        )
+        raise click.ClickException(msg)
 
 
 def _check_legacy_upgrade_options(

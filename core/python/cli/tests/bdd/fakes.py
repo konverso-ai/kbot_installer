@@ -360,12 +360,14 @@ def parse_remote(location: str) -> tuple[str, str] | None:
 
 @dataclass
 class FakeDatabase:
-    """One PostgreSQL database: owner, public tables, kbot users (login to password hash) and schema versions."""
+    """One PostgreSQL database: owner, public tables, kbot users (login to password hash), schema versions
+    and the data sources being indexed."""
 
     owner: str
     tables: set[str] = field(default_factory=set)
     users: dict[str, str | None] = field(default_factory=dict)
     versions: set[str] = field(default_factory=set)
+    indexing: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -437,6 +439,10 @@ class FakeCursor:
             database.versions.add(str(params[0]))
         elif statement == "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public'":
             self._rows = [(len(database.tables),)]
+        elif statement == "SELECT to_regclass('public.data_sources')":
+            self._rows = [("data_sources" if "data_sources" in database.tables else None,)]
+        elif statement == "SELECT name FROM data_sources WHERE state::text = 'indexation_in_progress' ORDER BY name":
+            self._rows = [(name,) for name in sorted(database.indexing)]
         else:
             msg = f"FakeDb: unsupported statement: {statement}"
             raise AssertionError(msg)

@@ -16,6 +16,7 @@ from database.utils import (
     drop_owned_objects,
     dump_database,
     execute_sql_file,
+    indexing_data_sources,
     is_database_empty,
 )
 
@@ -58,6 +59,17 @@ class InternalDatabase:
         """Apply any missing upgrade scripts if the database is not empty."""
         if not is_database_empty(self.__settings):
             apply_missing_upgrades(self.__settings)
+
+    def indexing_data_sources(self) -> list[str]:
+        """List the kbot data sources being indexed.
+
+        Returns:
+            Their names, sorted; empty when the local server is not running (kbot is stopped).
+
+        """
+        if not postgres_cluster.is_initialized(self.__settings) or not postgres_cluster.is_running(self.__settings):
+            return []
+        return indexing_data_sources(self.__settings)
 
     def backup(self, path: Path) -> bool:
         """Dump the database into a SQL file, starting the local server if needed.
