@@ -12,6 +12,7 @@ import pytest
 from dulwich import porcelain
 from dulwich.repo import Repo
 
+from git.provider.errors import ProviderError
 from git.versioner.dulwich_versioner import DulwichVersioner
 from storage.base import StorageBackendEnum
 from updatable.installer_updatable import InstallerUpdatable
@@ -317,4 +318,152 @@ class TestBundleInstall:
             table=ANY,
         )
         bundle_downloadable.return_value.download.assert_called_once_with(installer)
+        build_provider.assert_not_called()
+
+
+def _write_storage_product(path: Path, commit: str, parents: tuple[str, ...] = ()) -> None:
+    """Write a storage download of product path.name declaring parents."""
+    path.mkdir(parents=True, exist_ok=True)
+    parents_xml = "".join(f'<parent name="{parent}"/>' for parent in parents)
+    (path / "description.xml").write_text(
+        f'<product name="{path.name}" version="2026.01"><parents>{parents_xml}</parents></product>', encoding="utf-8"
+    )
+    product = Product(name=path.name, build=Build(branch="release-2026.01-dev", commit=commit))
+    (path / "description.json").write_text(json.dumps(product.to_json()), encoding="utf-8")
+
+
+def _storage_serving(published: dict[str, tuple[str, tuple[str, ...]]]) -> MagicMock:
+    """Build a storage provider serving the published (commit, parents) of each product name."""
+    provider = MagicMock()
+    provider.get_name.return_value = "storage"
+    provider.get_latest_build.return_value = None
+
+    def _clone(name: str, target: Path, **_kwargs: object) -> None:
+        if name not in published:
+            msg = f"404 Not Found: {name}"
+            raise ProviderError(msg)
+        _write_storage_product(Path(target), *published[name])
+
+    provider.clone_and_checkout.side_effect = _clone
+    return provider
+
+
+def _folders(installer: Path) -> list[str]:
+    return sorted(p.name for p in installer.iterdir() if not p.name.startswith("."))
+
+
+class TestDependencyChanges:
+    """Update follows the parents the products declare."""
+
+    def test_new_parents_are_downloaded_on_the_dependent_branch(self, installer: Path) -> None:
+        """A parent gained by an updated product is downloaded, with its own parents."""
+        _write_storage_product(installer / "acme", "old", ("kbot",))
+        _write_storage_product(installer / "kbot", "k1")
+        provider = _storage_serving({
+            "acme": ("new", ("kbot", "newdep")),
+            "kbot": ("k1", ()),
+            "newdep": ("n1", ("grand",)),
+            "grand": ("g1", ()),
+        })
+        updatable = _updatable(installer)
+
+        with patch("updatable.installer_updatable.build_storage_provider", return_value=provider):
+            failed = updatable()
+
+        assert compare("eq", failed, [])
+        assert compare("eq", updatable.added, ["grand", "newdep"])
+        assert compare("eq", updatable.removed, [])
+        assert compare("eq", _folders(installer), ["acme", "grand", "kbot", "newdep"])
+        branches = {
+            c.args[0]: c.kwargs["branch"]
+            for c in provider.clone_and_checkout.call_args_list
+            if c.args[0] in {"newdep", "grand"}
+        }
+        assert compare("eq", branches, {"newdep": "release-2026.01-dev", "grand": "release-2026.01-dev"})
+
+    def test_parent_missing_from_storage_fails_then_is_retried(self, installer: Path) -> None:
+        """A parent absent from storage fails the update, and the next update downloads it."""
+        _write_storage_product(installer / "acme", "old")
+        published: dict[str, tuple[str, tuple[str, ...]]] = {"acme": ("new", ("newdep",))}
+        updatable = _updatable(installer)
+
+        with patch("updatable.installer_updatable.build_storage_provider", return_value=_storage_serving(published)):
+            failed = updatable()
+
+        assert compare("eq", failed, ["newdep"])
+        assert compare("eq", updatable.added, [])
+        assert compare("eq", (installer / "newdep").exists(), False)
+
+        published["newdep"] = ("n1", ())
+        retry = _updatable(installer)
+        with patch("updatable.installer_updatable.build_storage_provider", return_value=_storage_serving(published)):
+            failed = retry()
+
+        assert compare("eq", failed, [])
+        assert compare("eq", retry.added, ["newdep"])
+
+    def test_products_no_longer_required_are_removed(self, tmp_path: Path, installer: Path) -> None:
+        """Dropped parents and the parents only they required are removed; git copies are moved."""
+        site = installer / "site"
+        site.mkdir()
+        (site / "description.xml").write_text(
+            '<product name="site" version="2026.01"><parents><parent name="acme"/></parents></product>',
+            encoding="utf-8",
+        )
+        _write_storage_product(installer / "acme", "old", ("kbot", "old", "oldgit"))
+        _write_storage_product(installer / "kbot", "k1")
+        _write_storage_product(installer / "old", "o1", ("oldgrand",))
+        _write_storage_product(installer / "oldgrand", "og1")
+        _make_upstream(
+            tmp_path / "up", "release-2026.01-dev", '<product name="oldgit" version="2026.01" type="solution"/>'
+        )
+        _clone(tmp_path / "up", installer / "oldgit", "release-2026.01-dev")
+        provider = _storage_serving({
+            "acme": ("new", ("kbot",)),
+            "kbot": ("k1", ()),
+            "old": ("o1", ("oldgrand",)),
+            "oldgrand": ("og1", ()),
+        })
+        updatable = _updatable(installer)
+
+        with patch("updatable.installer_updatable.build_storage_provider", return_value=provider):
+            failed = updatable()
+
+        assert compare("eq", failed, [])
+        assert compare("eq", updatable.removed, ["old", "oldgit", "oldgrand"])
+        assert compare("eq", _folders(installer), ["acme", "kbot", "site"])
+        assert updatable.moved_dir is not None
+        assert compare("eq", updatable.moved_dir.name.startswith(".removed_"), True)
+        assert compare("eq", (updatable.moved_dir / "oldgit" / ".git").is_dir(), True)
+
+    def test_bundle_keeps_a_dropped_parent_it_still_lists(self, installer: Path) -> None:
+        """A bundle update removes a dropped parent unless the new bundle lists it, and downloads nothing else."""
+        bundle = {"name": "ev-basic", "version": "2025.03.0016", "versions": []}
+        (installer / "bundle.json").write_text(json.dumps(bundle), encoding="utf-8")
+        _write_storage_product(installer / "acme", "old", ("listed", "gone"))
+        _write_storage_product(installer / "listed", "l1")
+        _write_storage_product(installer / "gone", "g1")
+
+        def _download(_path: Path) -> None:
+            _write_storage_product(installer / "acme", "new")
+            new_bundle = {
+                "name": "ev-basic",
+                "version": "2025.03.0017",
+                "versions": [{"name": "acme"}, {"name": "listed"}],
+            }
+            (installer / "bundle.json").write_text(json.dumps(new_bundle), encoding="utf-8")
+
+        updatable = _updatable(installer)
+        with (
+            patch("updatable.installer_updatable.build_configured_storage"),
+            patch("updatable.installer_updatable.find_latest_bundle_name", return_value="ev-basic-2025.03.0017"),
+            patch("updatable.installer_updatable.BundleDownloadable") as bundle_downloadable,
+            patch("updatable.installer_updatable.build_storage_provider") as build_provider,
+        ):
+            bundle_downloadable.return_value.download.side_effect = _download
+            failed = updatable()
+
+        assert compare("eq", failed, [])
+        assert compare("eq", updatable.removed, ["gone"])
+        assert compare("eq", _folders(installer), ["acme", "bundle.json", "listed"])
         build_provider.assert_not_called()

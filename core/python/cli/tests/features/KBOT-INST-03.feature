@@ -453,3 +453,39 @@ Feature: KBOT-INST-03 Update
       | Update finished with errors for: qakeys                                                               |
       | Error updating: Cannot install Python requirements: the 3rdparty Python is missing from '/home/kbot/dev/installer' |
     And the exit code is 1
+
+  @since-2026.01 @AC-KBOT-INST-03-29 @BR-44 @BR-46
+  Scenario: A dependency gaining a parent and losing another follows its new parents (BR-44, BR-46)
+    Given the installer directory "/home/kbot/dev/installer" holds the product "site-acme" of type "site" with parents "kkeys"
+    And the installer directory "/home/kbot/dev/installer" holds the product "kbot" of type "framework"
+    And the product "kbot" in "/home/kbot/dev/installer" was downloaded from storage at commit "b7c1d2e3f4" of branch "release-2026.01-dev"
+    And the storage holds the product "kbot" version "2026.01" at commit "b7c1d2e3f4" of branch "release-2026.01-dev"
+    And the installer directory "/home/kbot/dev/installer" holds the product "kkeys" of type "solution" with parents "kbot, kold"
+    And the product "kkeys" in "/home/kbot/dev/installer" was downloaded from storage at commit "1a2b3c4d5e" of branch "release-2026.01-dev"
+    And the storage holds the product "kkeys" version "2026.01" at commit "6f7a8b9c0d" of branch "release-2026.01-dev" with parents "kbot, knew"
+    And the installer directory "/home/kbot/dev/installer" holds the product "kold" of type "solution" with parents "kbot"
+    And the product "kold" in "/home/kbot/dev/installer" was downloaded from storage at commit "c8d9e0f1a2" of branch "release-2026.01-dev"
+    And the storage holds the product "kold" version "2026.01" at commit "c8d9e0f1a2" of branch "release-2026.01-dev" with parents "kbot"
+    And the storage holds the product "knew" version "2026.01" at commit "d4e5f6a7b8" of branch "release-2026.01-dev" with parents "kbot"
+    When the operator runs "kbot-installer update --installer"
+    Then the download table shows "kkeys" from "storage" with status "✅ Success" and details "release-2026.01-dev 1a2b3c4d5e → 6f7a8b9c0d"
+    And the download table shows "knew" from "storage" with status "✅ Success"
+    And the product "knew" is downloaded from storage at branch "release-2026.01-dev"
+    And the file "/home/kbot/dev/installer/knew/description.json" contains "d4e5f6a7b8"
+    And the output contains "Added products: knew"
+    And "/home/kbot/dev/installer/kold" no longer exists
+    And the output contains "Removed products: kold"
+    And the directory "/home/kbot/dev/installer/site-acme" exists
+    And the output ends with "Update completed successfully."
+    And the exit code is 0
+
+  @since-2026.01 @AC-KBOT-INST-03-30 @BR-45
+  Scenario: A new parent that cannot be downloaded is reported in error (BR-45, error)
+    Given the installer directory "/home/kbot/dev/installer" holds the product "kkeys" of type "solution"
+    And the product "kkeys" in "/home/kbot/dev/installer" was downloaded from storage at commit "1a2b3c4d5e" of branch "release-2026.01-dev"
+    And the storage holds the product "kkeys" version "2026.01" at commit "6f7a8b9c0d" of branch "release-2026.01-dev" with parents "knew"
+    When the operator runs "kbot-installer update --installer"
+    Then the download table shows "kkeys" from "storage" with status "✅ Success" and details "release-2026.01-dev 1a2b3c4d5e → 6f7a8b9c0d"
+    And the download table shows "knew" from "storage" with status "❌ Error" and details starting with "Failed to clone repository 'knew' from storage"
+    And the error output contains "Update finished with errors for: knew"
+    And the exit code is 1
