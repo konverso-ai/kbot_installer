@@ -1,5 +1,6 @@
 """Tests for workarea.utils module."""
 
+import json
 import os
 from pathlib import Path
 from unittest.mock import ANY, call
@@ -618,6 +619,7 @@ def test_loadregistryentries_valid_adds_path_and_description(tmp_path: Path, moc
         {
             "name": "kbot",
             "parents": [],
+            "build": "",
             "path": str((tmp_path / "kbot").absolute()),
             "description": str((tmp_path / "kbot" / "description.xml").absolute()),
         },
@@ -690,6 +692,24 @@ def test_setupproductsregistry_valid_writes_entries_in_pipeline_order(tmp_path: 
     utils.setup_products_registry(tmp_path, [])
 
     assert compare("eq", (tmp_path / "var" / "products.json").read_text(), '[\n    {\n        "n": 2\n    },\n    {\n        "n": 1\n    }\n]')
+
+
+def test_setupproductsregistry_valid_build_is_the_description_xml_string(tmp_path: Path) -> None:
+    """kbot formats 'build' into SQL for a local site: it must not be the installer's build record."""
+    installer = tmp_path / "installer"
+    site = _write(installer / "site" / "description.xml", '<product name="site" version="" build="" date="" type="site"/>')
+    kbot = _write(
+        installer / "kbot" / "description.xml", '<product name="kbot" version="2026.01" build="b42" type="framework"/>'
+    )
+    _write(
+        installer / "kbot" / "description.json",
+        json.dumps({"name": "kbot", "version": "2026.01", "build": {"commit": "c0ffee", "branch": "dev"}}),
+    )
+
+    utils.setup_products_registry(tmp_path / "work", [site.parent, kbot.parent])
+
+    registry = json.loads((tmp_path / "work" / "var" / "products.json").read_text())
+    assert compare("eq", {entry["name"]: entry["build"] for entry in registry}, {"site": "", "kbot": "b42"})
 
 
 def test_setupproductsregistry_invalid_circular_dependency_raises(tmp_path: Path, mocker) -> None:
@@ -837,3 +857,15 @@ def test_clearworkarea_valid_does_not_follow_symlinks(populated_work: Path) -> N
     utils.clear_workarea(populated_work)
 
     assert compare("eq", (populated_work.parent / "outside").is_dir(), True)
+
+
+def test_clearworkarea_valid_keeps_named_entries(tmp_path: Path) -> None:
+    """It keeps the named top-level entries, content included, and nothing else."""
+    work_root = tmp_path / "work"
+    _write(work_root / "var" / "storage" / "x.pdf", "indexed")
+    (work_root / "bin").mkdir()
+    _write(work_root / "var.txt", "not var")
+
+    utils.clear_workarea(work_root, keep={"var"})
+
+    assert compare("eq", sorted(p.relative_to(work_root).as_posix() for p in work_root.rglob("*")), ["var", "var/storage", "var/storage/x.pdf"])

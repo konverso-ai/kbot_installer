@@ -6,12 +6,15 @@ from typing import Any
 import pytest
 
 from installer_support.kbot_commands import (
+    convert_product_settings,
+    persist_products,
     run_kbot_command,
     run_kbot_load,
     run_workarea_script,
     validate_license,
 )
 from pytest_mock import MockerFixture
+from utils.utils_for_unit_tests import compare
 
 
 def test_runworkareascript_valid_invokes_bin_script_with_args(tmp_path: Path, mock_kbot_commands_run: Any) -> None:
@@ -85,3 +88,26 @@ def test_validatelicense_invalid_raises_with_checker_output(
 
     with pytest.raises(RuntimeError, match=rf"var/license\.key.*{detail}"):
         validate_license(tmp_path)
+
+
+def test_persistproducts_valid_persists_the_product_list_without_loading(tmp_path: Path, mock_kbot_commands_run: Any) -> None:
+    persist_products(tmp_path)
+
+    [cmd] = mock_kbot_commands_run.call_args.args
+    assert compare("eq", (cmd[:2], "load_products" in cmd[2], "ProductList().populate()\nProductList().persist()" in cmd[2]), ([str(tmp_path / "bin" / "python.sh"), "-c"], False, True))
+
+
+def test_convertproductsettings_valid_runs_kbot_converter_on_the_products(tmp_path: Path, mock_kbot_commands_run: Any) -> None:
+    convert_product_settings(tmp_path / "work", tmp_path / "installer", ["site-a", "site-b"])
+
+    mock_kbot_commands_run.assert_called_once_with(
+        [
+            str(tmp_path / "work" / "bin" / "python.sh"),
+            str(tmp_path / "work" / "core" / "python" / "tools" / "extract_settings.py"),
+            "--installer-root",
+            str(tmp_path / "installer"),
+            "site-a",
+            "site-b",
+        ],
+        check=False,
+    )
