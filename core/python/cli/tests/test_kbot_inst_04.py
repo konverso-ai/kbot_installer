@@ -11,7 +11,7 @@ from dulwich import porcelain
 from pytest_bdd import given, scenarios, then
 
 from cli.tests.bdd.fakes import product_xml
-from cli.tests.bdd.steps_common import matching, names, step
+from cli.tests.bdd.steps_common import find_database, matching, names, step
 from cli.tests.bdd.environment import Environment
 from git.versioner.dulwich_versioner import DulwichVersioner
 
@@ -73,6 +73,14 @@ def asked(env: Environment, question: str) -> bool:
 
 
 # Given
+
+
+@given(step('the data sources "{data_sources}" of the database "{db}" are being indexed'))
+def data_sources_indexing(env: Environment, db: str, data_sources: str) -> None:
+    """Give a database a 'data_sources' table whose listed data sources are in 'indexation_in_progress'."""
+    database = find_database(env, db)
+    database.tables.add("data_sources")
+    database.indexing = names(data_sources)
 
 
 @given(step('the product "{name}" in "{directory}" is at version "{version}"'))

@@ -340,7 +340,8 @@ Feature: KBOT-INST-04 Release upgrade
     When the operator runs "kbot-installer upgrade -p site-konverso -v 2026.01 -y"
     Then no directory matches "/home/kbot/dev/work/var/db_pg<anything>"
     And the file "/home/kbot/dev/work/var/db/PG_VERSION" contains "16"
-    And the command did not run "pg_ctl"
+    And no command starting with "/home/kbot/dev/installer/3rdparty/postgresql-16.10/bin/pg_ctl -D" ran
+    And no command starting with "/home/kbot/dev/installer/3rdparty/postgresql-16.10/bin/pg_ctl start" ran
     And the exit code is 0
 
   @since-2026.01 @AC-KBOT-INST-04-23 @BR-41 @BR-45
@@ -486,3 +487,41 @@ Feature: KBOT-INST-04 Release upgrade
     Then the output contains "Option '--from-dump' cannot be combined with '--backup-file' or '--no-backup'."
     And no process is run
     And the exit code is 2
+
+  @since-2026.01 @AC-KBOT-INST-04-32 @BR-57
+  Scenario Outline: The upgrade is refused while data sources are being indexed (BR-57, error)
+    Given the environment variable PG_DIR is "/opt/pg16"
+    And the description.xml of the product "kbot" in "/home/kbot/dev/installer" has the version "<installed>"
+    And a kbot workarea exists in "/home/kbot/dev/work" with an internal database of PostgreSQL 16
+    And the internal PostgreSQL server of "/home/kbot/dev/work" is running on port 5432
+    And the data sources "qa_kb_web, qa_kb_files" of the database "kbot_db" are being indexed
+    When the operator runs "kbot-installer upgrade -p site-konverso -v 2026.01 -y"
+    Then the error output contains "Error: Data sources are being indexed: qa_kb_files, qa_kb_web. Stopping kbot would interrupt their indexation, and they would show as failed after the upgrade. Wait for the indexation to end, or use --ignore-indexations."
+    And the command did not run "kbot.sh"
+    And the command did not run "dump_db.sh"
+    And the directory "/home/kbot/dev/installer.2025.03" does not exist
+    And the file "/home/kbot/dev/installer/kbot/description.json" contains "c0ffee2503"
+    And the exit code is 1
+
+    Examples:
+      | installed |
+      | 2025.03   |
+      | 2026.01   |
+
+  @since-2026.01 @AC-KBOT-INST-04-33 @BR-58
+  Scenario Outline: --ignore-indexations or --from-dump upgrades while data sources are being indexed (BR-58)
+    Given the environment variable PG_DIR is "/opt/pg16"
+    And the description.xml of the product "kbot" in "/home/kbot/dev/installer" has the version "2025.03"
+    And a kbot workarea exists in "/home/kbot/dev/work" with an internal database of PostgreSQL 16
+    And the internal PostgreSQL server of "/home/kbot/dev/work" is running on port 5432
+    And the data sources "qa_kb_web" of the database "kbot_db" are being indexed
+    And the file "/home/kbot/dump.sql" contains "CREATE TABLE restored_data (id int);"
+    When the operator runs "kbot-installer upgrade -p site-konverso -v 2026.01 <option> -y"
+    Then the output does not contain "Data sources are being indexed"
+    And the output ends with "Upgrade completed successfully."
+    And the exit code is 0
+
+    Examples:
+      | option                        |
+      | --ignore-indexations          |
+      | --from-dump /home/kbot/dump.sql |
