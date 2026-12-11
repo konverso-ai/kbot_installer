@@ -485,7 +485,7 @@ class KbotFormatter(logging.Formatter):
     def __init__(self) -> None:
         """Initialize the formatter with the Kbot log line layout."""
         super().__init__(
-            "%(asctime)s - %(kmodule)s::%(funcName)s(%(lineno)s) - %(package)s - %(levelname)s - %(threadName)s%(trace)s - %(message)s"
+            "%(asctime)s - %(kmodule)s::%(funcName)s(%(lineno)s) - %(package)s - %(levelname)s - %(threadName)s%(conversation)s%(trace)s - %(message)s"
         )
 
     @override
@@ -494,9 +494,22 @@ class KbotFormatter(logging.Formatter):
         # Records from non-kbot loggers (uvicorn) carry no package
         if not hasattr(record, "package"):
             record.package = record.name
+        record.conversation = _conversation_tag(record)
         trace_id = getattr(record, "trace_id", None)
         record.trace = f" - trace_id={trace_id} span_id={getattr(record, 'span_id', '')}" if trace_id else ""
         return super().format(record)
+
+
+def _conversation_tag(record: logging.LogRecord) -> str:
+    """Return the conversation and topic of a record logged in a dialog, so its lines can be found by uuid.
+
+    kbot's core sets them on its records (None outside a dialog); the other loggers' records have none.
+    """
+    conversation_uuid = getattr(record, "conversation_uuid", None)
+    if not conversation_uuid:
+        return ""
+    topic_id = getattr(record, "topic_id", None)
+    return f" - conversation={conversation_uuid}" + (f" topic={topic_id}" if topic_id is not None else "")
 
 
 class DataDogFormatter(JsonFormatter):
