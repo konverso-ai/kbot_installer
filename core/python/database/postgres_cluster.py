@@ -19,6 +19,10 @@ from utils.Logger import logger
 log = logger.get_package_logger("database")
 
 
+# 'pg_ctl status' exit codes: 3 = server not running, 4 = no accessible data directory.
+_PG_CTL_STATUS_STOPPED = (3, 4)
+
+
 class PostgresClusterError(RuntimeError):
     """Raised when a PostgreSQL cluster operation fails."""
 
@@ -109,7 +113,11 @@ def is_running(settings: InternalDbSettings) -> bool:
         settings: Internal database settings, providing the data directory.
 
     Returns:
-        True if `pg_ctl status` reports the server as running.
+        True if `pg_ctl status` reports the server as running, False if it reports it as
+        stopped (3) or the data directory as inaccessible (4).
+
+    Raises:
+        PostgresClusterError: If `pg_ctl` itself fails (e.g. a shared library cannot be loaded).
 
     """
     result = subprocess.run(  # noqa: S603
@@ -123,6 +131,9 @@ def is_running(settings: InternalDbSettings) -> bool:
         check=False,
         capture_output=True,
     )
+    if result.returncode not in (0, *_PG_CTL_STATUS_STOPPED):
+        msg = f"'pg_ctl status' failed with exit code {result.returncode}: {result.stderr.decode(errors='replace').strip()}"
+        raise PostgresClusterError(msg)
     return not result.returncode
 
 

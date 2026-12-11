@@ -12,7 +12,7 @@ import psycopg
 from database.base import DatabaseBackend, DbSettings
 from database.factory import build_database, create_database
 from database.internal_database import InternalDatabase
-from database.postgres_cluster import major_version
+from database.postgres_cluster import PostgresClusterError, major_version
 from database.utils import resolve_admin_password, resolve_db_password, set_admin_password
 from downloadable.bundle_downloadable import LOCAL_BUNDLE_FILE_NAME
 from downloadable.factory import build_downloadable
@@ -1330,10 +1330,6 @@ def upgrade(
     except UpgradeError as e:
         click.echo(str(e), err=True)
         raise click.Abort from e
-    if dump_path is None and not ignore_indexations:
-        _check_workarea_indexations(
-            installer_path, workarea_path, db_port=db_port, db_user=db_user, db_password=db_password, db_name=db_name
-        )
     click.echo(f"Upgrading '{installer_path}' and '{workarea_path}' to {upgradable.target}.")
     for note in upgradable.notes:
         click.echo(f"  - {note}")
@@ -1345,6 +1341,11 @@ def upgrade(
         if dump_path is not None
         else _resolve_upgrade_backup_path(installer_path, backup_file, no_backup=no_backup, yes=yes)
     )
+    # After the prompts: an indexation may start while the operator answers them.
+    if dump_path is None and not ignore_indexations:
+        _check_workarea_indexations(
+            installer_path, workarea_path, db_port=db_port, db_user=db_user, db_password=db_password, db_name=db_name
+        )
 
     try:
         _run_upgrade(
@@ -1481,9 +1482,6 @@ def _upgrade_legacy(
         workarea_path=workarea_path,
         pg_dir=_resolve_pg_dir(installer_path),
     )
-    if from_dump is None and not ignore_indexations:
-        _check_no_running_indexation(old_db)
-
     timestamp = f"{datetime.now().astimezone():%Y%m%d_%H%M%S}"
     dump = _resolve_legacy_dump(installer_path, workarea_path, backup_file, from_dump, yes=yes, timestamp=timestamp)
 
@@ -1497,6 +1495,9 @@ def _upgrade_legacy(
     )
     if not yes:
         click.confirm("Continue with upgrade?", abort=True)
+    # After the prompts: an indexation may start while the operator answers them.
+    if from_dump is None and not ignore_indexations:
+        _check_no_running_indexation(old_db)
 
     moved = False
     try:
@@ -1641,6 +1642,7 @@ def _check_workarea_indexations(
     pg_dir = os.environ.get("PG_DIR") or resolve_pg_dir_str(installer_path)
     if not pg_dir:
         return
+    prepend_thirdparty_ld_library_path(installer_path)
     db = create_database(
         db_host=None,
         db_port=db_port,
@@ -1668,7 +1670,7 @@ def _check_no_running_indexation(db: DatabaseBackend) -> None:
     """
     try:
         names = db.indexing_data_sources()
-    except psycopg.Error as e:
+    except (psycopg.Error, PostgresClusterError) as e:
         msg = f"Unable to check the data sources being indexed: {e}. Use --ignore-indexations to upgrade without this check."
         raise click.ClickException(msg) from e
     if names:

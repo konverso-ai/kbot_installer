@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import click
 import pytest
 from click.testing import CliRunner
 
@@ -1860,6 +1861,23 @@ class TestUpgradeCommand:
         assert os.environ["KBOT_INSTALLER"] == str(installer_dir.resolve())
         assert "Upgrade completed successfully." in result.output
 
+    def test_upgrade_checks_indexations_after_the_confirmation(self, dirs, mocks) -> None:
+        """The indexation guard runs after the confirmation prompt, not before."""
+        installer_dir, workarea_dir = dirs
+        mocks.attach_mock(MagicMock(), "confirm")
+
+        with (
+            patch("cli.commands.click.confirm", mocks.confirm),
+            patch("cli.commands._check_workarea_indexations", mocks.check_indexations),
+        ):
+            result = self.runner.invoke(
+                cli, self._args(installer_dir, workarea_dir, "-p", "site", "-v", "2026.01", "--no-backup")
+            )
+
+        assert result.exit_code == 0, result.output
+        names = [name for name, _, _ in mocks.mock_calls if name in ("confirm", "check_indexations")]
+        assert names == ["confirm", "check_indexations"]
+
     def test_upgrade_with_learn_runs_learn_after_load(self, dirs, mocks) -> None:
         """'--with-learn' trains the models between 'load' and 'restart'."""
         installer_dir, workarea_dir = dirs
@@ -2112,3 +2130,17 @@ class TestInstallShellWrapper:
         code_lines = [line for line in content.splitlines() if line.strip() and not line.lstrip().startswith("#")]
         code = "\n".join(code_lines)
         assert "PYTHONPATH" not in code
+
+
+class TestCheckNoRunningIndexation:
+    """Test cases for _check_no_running_indexation."""
+
+    def test_check_no_running_indexation_invalid_probe_failure_is_reported(self) -> None:
+        from cli.commands import _check_no_running_indexation
+        from database.postgres_cluster import PostgresClusterError
+
+        db = MagicMock()
+        db.indexing_data_sources.side_effect = PostgresClusterError("pg_ctl failed")
+
+        with pytest.raises(click.ClickException, match="Unable to check"):
+            _check_no_running_indexation(db)

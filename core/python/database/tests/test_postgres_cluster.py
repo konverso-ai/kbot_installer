@@ -131,9 +131,18 @@ class TestIsRunning:
         self, settings: InternalDbSettings
     ) -> None:
         with patch("database.postgres_cluster.subprocess.run") as mock_run:
-            mock_run.return_value = CompletedProcess(args=[], returncode=1)
+            mock_run.return_value = CompletedProcess(args=[], returncode=3)
 
             assert postgres_cluster.is_running(settings) is False
+
+    def test_isrunning_invalid_raises_on_probe_failure(
+        self, settings: InternalDbSettings
+    ) -> None:
+        with patch("database.postgres_cluster.subprocess.run") as mock_run:
+            mock_run.return_value = CompletedProcess(args=[], returncode=127, stderr=b"libpq.so: not found")
+
+            with pytest.raises(postgres_cluster.PostgresClusterError, match="127"):
+                postgres_cluster.is_running(settings)
 
 
 class TestStart:
