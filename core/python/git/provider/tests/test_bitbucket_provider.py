@@ -17,7 +17,7 @@ def test_bitbucketprovider_valid_inherits_from_provider_mixin() -> None:
     ("attribute", "expected"),
     [
         ("name", "bitbucket"),
-        ("ssh_host", "bitbucket.org"),
+        ("ssh_host", "ssh.bitbucket.org"),
         ("base_url", "https://{name}.org/{account_name}/{repository_name}.git"),
         ("branch_url", "https://bitbucket.org/{account_name}/{repository_name}/branch/{branch_name}"),
         ("default_branches", ["master", "dev"]),
@@ -43,7 +43,7 @@ def test_bitbucketprovider_valid_clone_uses_ssh_url(mocker, mock_versioner) -> N
     """With SSH auth the git@ Bitbucket URL is cloned."""
     mock_versioner._get_auth.return_value = mocker.create_autospec(SshAuth, spec_set=True, instance=True)
     BitbucketProvider("acme", versioner=mock_versioner).clone_and_checkout("repo", "/test/path")
-    mock_versioner.clone.assert_called_once_with("git@bitbucket.org:acme/repo.git", "/test/path")
+    mock_versioner.clone.assert_called_once_with("git@ssh.bitbucket.org:acme/repo.git", "/test/path")
 
 
 def test_bitbucketprovider_valid_branch_url() -> None:
