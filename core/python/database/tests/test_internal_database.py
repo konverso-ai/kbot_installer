@@ -186,6 +186,20 @@ def test_destroy_invalid_keeps_data_when_server_does_not_stop(mock_cluster, inte
     assert compare("is", internal_settings.pg_data.exists(), True)  # noqa: FBT003
 
 
+def test_restore_valid_prepares_then_drops_owned_objects_then_loads_dump(
+    mocker, mock_cluster, mock_internal_utils, mock_prepare, internal_db, internal_settings, tmp_path
+) -> None:
+    """Test restore prepares the cluster, drops what the application role owns, then loads the dump."""
+    manager = mocker.MagicMock()
+    manager.attach_mock(mock_prepare, "prepare")
+    manager.attach_mock(mock_internal_utils.drop_owned_objects, "drop_owned_objects")
+    manager.attach_mock(mock_internal_utils.execute_sql_file, "execute_sql_file")
+
+    internal_db.restore(tmp_path / "dump.sql")
+
+    assert compare("eq", [name for name, _, _ in manager.mock_calls], ["prepare", "drop_owned_objects", "execute_sql_file"])
+
+
 def test_data_major_version_valid_returns_cluster_version(mock_cluster, internal_db) -> None:
     """Test data_major_version returns the version read from the data directory."""
     mock_cluster.data_major_version.return_value = "11"
