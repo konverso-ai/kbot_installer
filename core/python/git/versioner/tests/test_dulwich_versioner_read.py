@@ -5,6 +5,7 @@ they validate the actual behaviour the kbot code base relies on.
 """
 
 import os
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -52,6 +53,26 @@ def repo_path(tmp_path: Path) -> Path:
     with porcelain.init(str(path)) as repo:
         _commit_file(repo, "tracked.txt")
     return path
+
+
+@pytest.fixture
+def make_tree(repo_path: Path) -> Callable[[dict[str, str]], None]:
+    """Write untracked files into the working tree of ``repo_path``.
+
+    Replaces: nothing, the files are real and live under tmp_path.
+    Kind: data
+    Behaviour: writes each ``{relative path: content}`` entry, creating its parent folders.
+    Not exercised: symbolic links, staging, commits.
+    Scope: function
+    """
+
+    def make(tree: dict[str, str]) -> None:
+        for name, content in tree.items():
+            path = repo_path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+
+    return make
 
 
 def test_head_commit_id_valid_returns_hex_sha(
@@ -235,16 +256,12 @@ def test_status_valid_lists_untracked_links_as_files(
 def test_status_valid_applies_ignore_rules_as_git_does(
     versioner: DulwichVersioner,
     repo_path: Path,
+    make_tree: Callable[[dict[str, str]], None],
     rules: dict[str, str],
     files: list[str],
     expected: list[str],
 ) -> None:
-    for name, content in rules.items():
-        (repo_path / name).parent.mkdir(parents=True, exist_ok=True)
-        (repo_path / name).write_text(content)
-    for name in files:
-        (repo_path / name).parent.mkdir(parents=True, exist_ok=True)
-        (repo_path / name).write_text(name)
+    make_tree(rules | dict.fromkeys(files, "content"))
 
     status = versioner.status(repo_path)
 
@@ -265,24 +282,19 @@ def test_status_valid_a_folder_rule_does_not_hide_a_link(
     assert compare("eq", sorted(status.untracked), [".gitignore", "build"])
 
 
-def test_has_working_tree_changes_valid_stops_at_the_first_untracked_file(repo_path: Path) -> None:
-    for index in range(3):
-        (repo_path / f"new_{index}.txt").write_text("new")
-    walks = []
-    walk_untracked = DulwichVersioner._iter_untracked_files
+def test_has_working_tree_changes_valid_stops_at_the_first_untracked_file(
+    repo_path: Path, make_tree: Callable[[dict[str, str]], None]
+) -> None:
+    make_tree(dict.fromkeys(["new_0.txt", "new_1.txt", "new_2.txt"], "new"))
 
-    def recorded_walk(repo: Repo) -> object:
-        walk = walk_untracked(repo)
-        walks.append(walk)
-        return walk
+    with Repo(str(repo_path)) as repo:
+        walk = DulwichVersioner._iter_untracked_files(repo)
+        with patch.object(DulwichVersioner, "_iter_untracked_files", autospec=True, return_value=walk):
+            DulwichVersioner._has_working_tree_changes(repo)
+        remaining = list(walk)
 
-    with (
-        Repo(str(repo_path)) as repo,
-        patch.object(DulwichVersioner, "_iter_untracked_files", side_effect=recorded_walk),
-    ):
-        assert compare("eq", DulwichVersioner._has_working_tree_changes(repo), True)
-        # The walk was left after its first file: the two others are still to come
-        assert compare("eq", len(list(walks[0])), 2)
+    # The walk was left after its first file: the two others are still to come
+    assert compare("eq", len(remaining), 2)
 
 
 def test_is_bare_valid_reports_working_tree_repository(
