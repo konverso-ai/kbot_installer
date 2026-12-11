@@ -47,7 +47,7 @@ class RedisPrompter(InteractivePrompter):
 
         """
         result = {
-            "redis_internal": redis_internal or config.get("redis_internal", True),
+            "redis_internal": config.get("redis_internal", True) if redis_internal is None else redis_internal,
             "redis_host": redis_host or config.get("redis_host"),
             "redis_port": redis_port or config.get("redis_port"),
             "redis_tls_port": redis_tls_port or config.get("redis_tls_port"),

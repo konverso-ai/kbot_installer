@@ -9,16 +9,12 @@ from utils.utils_for_unit_tests import compare
 
 
 @pytest.mark.parametrize(
-    "params, expected",
-    [
-        ({"secret": SecretStr("my-token")}, "Bearer my-token"),
-        ({"secret": SecretStr("abc123")}, "Bearer abc123"),
-    ],
+    "attribute, expected",
+    [("header_value", "Bearer my-token"), ("prefix", "Bearer"), ("header_name", "Authorization")],
 )
-def test_bearerauth_valid_formats_bearer_header(params: dict, expected: str) -> None:
-    auth = BearerAuth(**params)
-    assert compare("eq", auth.header_value, expected)
-    assert compare("eq", auth.prefix, "Bearer")
+def test_bearerauth_valid_defaults(attribute: str, expected: str) -> None:
+    auth = BearerAuth(secret=SecretStr("my-token"))
+    assert compare("eq", getattr(auth, attribute), expected)
 
 
 def test_authflow_valid_sets_authorization_header() -> None:
@@ -30,10 +26,8 @@ def test_authflow_valid_sets_authorization_header() -> None:
 
 @pytest.mark.parametrize(
     "params, expected",
-    [
-        ({"secret": SecretStr("")}, ValidationError),
-        ({}, ValidationError),
-    ],
+    [({"secret": SecretStr("")}, ValidationError), ({}, ValidationError)],
+    ids=["empty-secret", "missing-secret"],
 )
 def test_bearerauth_invalid_rejects_bad_secret(params: dict, expected: type[BaseException]) -> None:
     with pytest.raises(expected):

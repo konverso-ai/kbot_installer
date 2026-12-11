@@ -1,17 +1,16 @@
 """Tests for updatable.strict_updatable module."""
 
-from unittest.mock import MagicMock
+from unittest.mock import NonCallableMagicMock
 
-import pytest
+from pytest_mock import MockerFixture
 from updatable.strict_updatable import StrictUpdatable
 
 
-def test_call_clears_the_workarea_without_reinstalling(monkeypatch: pytest.MonkeyPatch) -> None:
-    workarea = MagicMock()
-    clear_mock = MagicMock()
-    monkeypatch.setattr("updatable.strict_updatable.clear_workarea", clear_mock)
-    updatable = StrictUpdatable(workarea)
+def test_strictupdatable_valid_call_clears_work_root(
+    mocker: MockerFixture, stub_workarea: NonCallableMagicMock
+) -> None:
+    clear = mocker.patch("updatable.strict_updatable.clear_workarea", autospec=True)
 
-    updatable()
+    StrictUpdatable(stub_workarea)()
 
-    clear_mock.assert_called_once_with(workarea.work_root)
+    clear.assert_called_once_with(stub_workarea.work_root)

@@ -1,149 +1,131 @@
-"""Tests for LicensePrompter class."""
+"""Tests for interactivity.license_prompter."""
 
-import tempfile
-from pathlib import Path
-from unittest.mock import Mock, patch
+import pytest
 
+from interactivity import license_prompter
 from interactivity.license_prompter import LicensePrompter
+from utils.utils_for_unit_tests import compare
 
 
-class TestLicensePrompterInitialization:
-    """Test cases for LicensePrompter initialization."""
-
-    def test_init_defaults(self) -> None:
-        """Test initialization with default values."""
-        prompter = LicensePrompter()
-        assert prompter.use_defaults is False
-        assert prompter.silent is False
-
-    def test_init_use_defaults(self) -> None:
-        """Test initialization with use_defaults=True."""
-        prompter = LicensePrompter(use_defaults=True)
-        assert prompter.use_defaults is True
-
-    def test_init_silent(self) -> None:
-        """Test initialization with silent=True."""
-        prompter = LicensePrompter(silent=True)
-        assert prompter.silent is True
+@pytest.mark.parametrize(
+    ("kwargs", "expected"),
+    [
+        pytest.param({}, (False, False), id="defaults"),
+        pytest.param({"use_defaults": True, "silent": True}, (True, True), id="both"),
+    ],
+)
+def test_init_valid_stores_flags(kwargs, expected) -> None:
+    prompter = LicensePrompter(**kwargs)
+    assert compare("eq", (prompter.use_defaults, prompter.silent), expected)
 
 
-class TestLicensePrompterPromptLicenseAgreement:
-    """Test cases for LicensePrompter.prompt_license_agreement."""
+def test_promptlicenseagreement_valid_builds_the_base_prompter_with_the_flags(mock_base_prompter, tmp_path) -> None:
+    LicensePrompter(use_defaults=True, silent=True).prompt_license_agreement(tmp_path, license_accepted=True)
+    license_prompter.InteractivePrompter.assert_called_once_with(use_defaults=True, silent=True)
 
-    def test_prompt_license_agreement_license_key_exists(self) -> None:
-        """Test prompt_license_agreement when license.key already exists."""
-        with tempfile.TemporaryDirectory() as temp_dir:
-            target_path = Path(temp_dir)
-            license_key = target_path / "license.key"
-            license_key.write_text("", encoding="utf-8")
 
-            prompter = LicensePrompter()
-            result = prompter.prompt_license_agreement(target_path)
-            assert result is True
+def test_promptlicenseagreement_valid_existing_key_is_accepted(mock_base_prompter, tmp_path) -> None:
+    (tmp_path / "license.key").write_text("x", encoding="utf-8")
+    assert compare("is", LicensePrompter().prompt_license_agreement(tmp_path), True)
 
-    def test_prompt_license_agreement_license_accepted_param(self) -> None:
-        """Test prompt_license_agreement with license_accepted=True."""
-        with tempfile.TemporaryDirectory() as temp_dir:
-            target_path = Path(temp_dir)
-            prompter = LicensePrompter()
-            result = prompter.prompt_license_agreement(
-                target_path, license_accepted=True
-            )
-            assert result is True
 
-    def test_prompt_license_agreement_use_defaults(self) -> None:
-        """Test prompt_license_agreement with use_defaults=True."""
-        with tempfile.TemporaryDirectory() as temp_dir:
-            target_path = Path(temp_dir)
-            prompter = LicensePrompter(use_defaults=True)
-            result = prompter.prompt_license_agreement(target_path)
-            assert result is True
-            # Should create license.key file
-            license_key = target_path / "license.key"
-            assert license_key.exists()
+def test_promptlicenseagreement_valid_existing_key_is_kept(mock_base_prompter, tmp_path) -> None:
+    (tmp_path / "license.key").write_text("x", encoding="utf-8")
+    LicensePrompter().prompt_license_agreement(tmp_path)
+    assert compare("eq", (tmp_path / "license.key").read_text(encoding="utf-8"), "x")
 
-    @patch("builtins.input", return_value="y")
-    @patch("builtins.print")
-    def test_prompt_license_agreement_accepts_license(
-        self, mock_print: Mock, mock_input: Mock
-    ) -> None:
-        """Test prompt_license_agreement when user accepts license."""
-        with tempfile.TemporaryDirectory() as temp_dir:
-            target_path = Path(temp_dir)
-            prompter = LicensePrompter()
 
-            # Mock LICENSE file does not exist (but license.key should be created)
-            original_exists = Path.exists
+@pytest.mark.parametrize(
+    ("init", "kwargs"),
+    [
+        pytest.param({}, {"license_accepted": True}, id="accepted"),
+        pytest.param({"use_defaults": True}, {}, id="use-defaults"),
+    ],
+)
+def test_promptlicenseagreement_valid_preaccepted_returns_true(mock_base_prompter, tmp_path, init, kwargs) -> None:
+    assert compare("is", LicensePrompter(**init).prompt_license_agreement(tmp_path, **kwargs), True)
 
-            def mock_exists(self_path: Path) -> bool:
-                # LICENSE file doesn't exist, but other files work normally
-                if "LICENSE" in str(self_path):
-                    return False
-                # Use original exists for license.key
-                return original_exists(self_path)
 
-            with patch(
-                "pathlib.Path.exists",
-                side_effect=mock_exists,
-                autospec=True,
-            ):
-                result = prompter.prompt_license_agreement(target_path)
-                assert result is True
-                license_key = target_path / "license.key"
-                assert license_key.exists()
+@pytest.mark.parametrize(
+    ("init", "kwargs"),
+    [
+        pytest.param({}, {"license_accepted": True}, id="accepted"),
+        pytest.param({"use_defaults": True}, {}, id="use-defaults"),
+    ],
+)
+def test_promptlicenseagreement_valid_preaccepted_creates_key(mock_base_prompter, tmp_path, init, kwargs) -> None:
+    LicensePrompter(**init).prompt_license_agreement(tmp_path, **kwargs)
+    assert compare("is", (tmp_path / "license.key").exists(), True)
 
-    @patch("builtins.input", return_value="n")
-    @patch("builtins.print")
-    def test_prompt_license_agreement_rejects_license(
-        self, mock_print: Mock, mock_input: Mock
-    ) -> None:
-        """Test prompt_license_agreement when user rejects license."""
-        with tempfile.TemporaryDirectory() as temp_dir:
-            target_path = Path(temp_dir)
-            prompter = LicensePrompter()
 
-            # Mock LICENSE file exists
-            with patch(
-                "interactivity.license_prompter.Path.exists",
-                return_value=False,
-            ):
-                result = prompter.prompt_license_agreement(target_path)
-                assert result is False
-                license_key = target_path / "license.key"
-                assert not license_key.exists()
+def test_promptlicenseagreement_valid_preaccepted_does_not_ask(mock_base_prompter, tmp_path) -> None:
+    LicensePrompter().prompt_license_agreement(tmp_path, license_accepted=True)
+    mock_base_prompter.ask_yn.assert_not_called()
 
-    @patch("builtins.input", return_value="y")
-    @patch("builtins.print")
-    @patch(
-        "interactivity.license_prompter.Path.read_text",
-        return_value="MIT License\nCopyright...",
-    )
-    def test_prompt_license_agreement_displays_license(
-        self, mock_read_text: Mock, mock_print: Mock, mock_input: Mock
-    ) -> None:
-        """Test prompt_license_agreement displays license text when file exists."""
-        with tempfile.TemporaryDirectory() as temp_dir:
-            target_path = Path(temp_dir)
-            prompter = LicensePrompter()
 
-            # Mock LICENSE file exists and can be read
-            original_exists = Path.exists
+def test_promptlicenseagreement_valid_accepting_the_question_returns_true(
+    mock_base_prompter, mock_print, stub_license_dir, tmp_path
+) -> None:
+    assert compare("is", LicensePrompter().prompt_license_agreement(tmp_path), True)
 
-            def mock_exists(self_path: Path) -> bool:
-                # LICENSE file exists
-                if "LICENSE" in str(self_path):
-                    return True
-                # Use original exists for license.key
-                return original_exists(self_path)
 
-            with patch(
-                "pathlib.Path.exists",
-                side_effect=mock_exists,
-                autospec=True,
-            ):
-                result = prompter.prompt_license_agreement(target_path)
-                assert result is True
-                # Should print license text
-                assert mock_print.called
-                license_key = target_path / "license.key"
-                assert license_key.exists()
+def test_promptlicenseagreement_valid_accepting_the_question_creates_key(
+    mock_base_prompter, mock_print, stub_license_dir, tmp_path
+) -> None:
+    LicensePrompter().prompt_license_agreement(tmp_path)
+    assert compare("is", (tmp_path / "license.key").exists(), True)
+
+
+def test_promptlicenseagreement_valid_asks_the_question(
+    mock_base_prompter, mock_print, stub_license_dir, tmp_path
+) -> None:
+    LicensePrompter().prompt_license_agreement(tmp_path)
+    mock_base_prompter.ask_yn.assert_called_once_with("Do you accept the license agreement? [yes]: ", "yes")
+
+
+def test_promptlicenseagreement_valid_refusing_returns_false(
+    mock_base_prompter, mock_print, stub_license_dir, tmp_path
+) -> None:
+    mock_base_prompter.ask_yn.return_value = False
+    assert compare("is", LicensePrompter().prompt_license_agreement(tmp_path), False)
+
+
+def test_promptlicenseagreement_valid_refusing_creates_no_key(
+    mock_base_prompter, mock_print, stub_license_dir, tmp_path
+) -> None:
+    mock_base_prompter.ask_yn.return_value = False
+    LicensePrompter().prompt_license_agreement(tmp_path)
+    assert compare("is", (tmp_path / "license.key").exists(), False)
+
+
+def test_promptlicenseagreement_valid_prints_the_main_license(
+    mock_base_prompter, mock_print, stub_license_dir, tmp_path
+) -> None:
+    (stub_license_dir.parents[2] / "LICENSE").write_text("main license", encoding="utf-8")
+    LicensePrompter().prompt_license_agreement(tmp_path)
+    mock_print.assert_called_once_with("main license")
+
+
+def test_promptlicenseagreement_valid_prints_the_alternative_license(
+    mock_base_prompter, mock_print, stub_license_dir, tmp_path
+) -> None:
+    (stub_license_dir / "LICENSE").write_text("alt license", encoding="utf-8")
+    LicensePrompter().prompt_license_agreement(tmp_path)
+    mock_print.assert_called_once_with("alt license")
+
+
+def test_promptlicenseagreement_valid_without_license_file_prints_nothing(
+    mock_base_prompter, mock_print, stub_license_dir, tmp_path
+) -> None:
+    LicensePrompter().prompt_license_agreement(tmp_path)
+    mock_print.assert_not_called()
+
+
+def test_promptlicenseagreement_valid_accepts_a_string_target(mock_base_prompter, tmp_path) -> None:
+    LicensePrompter().prompt_license_agreement(str(tmp_path), license_accepted=True)
+    assert compare("is", (tmp_path / "license.key").exists(), True)
+
+
+def test_promptlicenseagreement_invalid_missing_target_directory(mock_base_prompter, tmp_path) -> None:
+    with pytest.raises(FileNotFoundError):
+        LicensePrompter().prompt_license_agreement(tmp_path / "missing", license_accepted=True)
