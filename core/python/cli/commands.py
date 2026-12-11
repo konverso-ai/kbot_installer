@@ -957,10 +957,16 @@ def update(
     build branch, unless the description published next to the artifact shows
     the installed commit, and git working copies are checked out on their
     version branch then pulled (a working copy with uncommitted changes is
-    reported as an error and left untouched). Products left unchanged are
-    reported as up to date. '--workarea' updates the workarea in place,
-    using the strategy given by '--how'. Each framework/solution/customer
-    product's 'requirements.txt' is then installed (unless '--skip-python-requirements').
+    reported as an error and left untouched). Without a bundle, the parents
+    the products declare and the installer directory lacks are then downloaded
+    from storage, on the build branch of the product declaring them. Products
+    another product required before the update and none requires after it are
+    removed, unless the new bundle lists them (git working copies are moved to
+    '<installer-dir>/.removed_<timestamp>/'); added and removed products are
+    listed. Products left unchanged are reported as up to date. '--workarea'
+    updates the workarea in place, using the strategy given by '--how'. Each
+    framework/solution/customer product's 'requirements.txt' is then installed
+    (unless '--skip-python-requirements').
     The command fails when any product could not be updated.
 
     \b
@@ -978,11 +984,13 @@ def update(
     failed: list[str] = []
     try:
         if installer:
-            failed = InstallerUpdatable(
+            updatable = InstallerUpdatable(
                 installer_path=installer_path,
                 storage_backend=StorageBackendEnum(storage),
                 verbose=verbose,
-            )()
+            )
+            failed = updatable()
+            _echo_product_changes(updatable.added, updatable.removed, updatable.moved_dir)
 
         if workarea:
             installable = build_workarea(
@@ -1783,6 +1791,23 @@ def _resolve_upgrade_backup_path(
     return None if backup is None else Path(backup).expanduser().resolve()
 
 
+def _echo_product_changes(added: list[str], removed: list[str], moved_dir: Path | None) -> None:
+    """Print the products an update or an upgrade added to and removed from the installer directory.
+
+    Args:
+        added: Products downloaded.
+        removed: Products removed.
+        moved_dir: Folder removed git working copies were moved to, if any.
+
+    """
+    if added:
+        click.echo(f"Added products: {', '.join(added)}")
+    if removed:
+        click.echo(f"Removed products: {', '.join(removed)}")
+    if moved_dir is not None:
+        click.echo(f"Removed git working copies moved to '{moved_dir}'.")
+
+
 def _run_upgrade(
     upgradable: InstallerUpgradable,
     installer_path: Path,
@@ -1823,12 +1848,7 @@ def _run_upgrade(
         run_workarea_script(workarea_path, "dump_db.sh", "-f", str(backup_path))
 
     outcome = upgradable.apply()
-    if outcome.added:
-        click.echo(f"Added products: {', '.join(outcome.added)}")
-    if outcome.removed:
-        click.echo(f"Removed products: {', '.join(outcome.removed)}")
-    if outcome.moved_dir is not None:
-        click.echo(f"Removed git working copies moved to '{outcome.moved_dir}'.")
+    _echo_product_changes(outcome.added, outcome.removed, outcome.moved_dir)
 
     installable = build_workarea(installer_path=installer_path, workarea_path=workarea_path)
     WorkareaUpdatable(installable=installable, mode=UpdatableName.REPAIR)()
