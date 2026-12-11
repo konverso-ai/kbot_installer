@@ -332,6 +332,43 @@ def restore_kbot_singleton() -> dict[str, int]:
     filters.update(original_filters)
 
 
+@pytest.fixture
+def active_span() -> tuple[str, str]:
+    """A fixed OpenTelemetry span made current for the test; yields its (trace_id, span_id) as hex.
+
+    Replaces: nothing (uses the real opentelemetry-api context; skipped when it is not installed).
+    Kind: data.
+    Behaviour: `opentelemetry.trace.get_current_span()` returns a valid non-recording span until teardown.
+    Not exercised: the SDK (tracer provider, exporters); kbot tracing init.
+    Scope: function (the current context is detached at teardown).
+    """
+    otel_trace = pytest.importorskip("opentelemetry.trace")
+    ctx = otel_trace.SpanContext(
+        trace_id=0x0AF7651916CD43DD8448EB211C80319C,
+        span_id=0x00F067AA0BA902B7,
+        is_remote=False,
+        trace_flags=otel_trace.TraceFlags(1),
+    )
+    with otel_trace.use_span(otel_trace.NonRecordingSpan(ctx)):
+        yield "0af7651916cd43dd8448eb211c80319c", "00f067aa0ba902b7"
+
+
+@pytest.fixture
+def kbot_tracing_on(monkeypatch: pytest.MonkeyPatch, active_span: tuple[str, str]) -> tuple[str, str]:
+    """Kbot tracing on, as kbot's `utils.tracing.init()` leaves the logger; yields `active_span`'s ids.
+
+    Replaces: `KbotLogger.otel_trace` (restored at teardown).
+    Kind: data.
+    Behaviour: `KbotLogger.otel_trace` is the real `opentelemetry.trace` module, with `active_span` current.
+    Not exercised: kbot's tracing module itself.
+    Scope: function.
+    """
+    from utils.Logger import KbotLogger
+
+    monkeypatch.setattr(KbotLogger, "otel_trace", sys.modules["opentelemetry.trace"], raising=False)
+    return active_span
+
+
 # --- work_in_progress ---
 
 
