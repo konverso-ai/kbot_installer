@@ -333,7 +333,7 @@ Feature: KBOT-INST-01 Product download and listing
       jira
       ├── ithd
       │   └── kbot
-      └── kbot (circular)
+      └── kbot
       """
 
   @since-2026.01 @AC-KBOT-INST-01-27 @BR-42

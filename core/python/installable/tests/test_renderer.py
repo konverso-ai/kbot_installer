@@ -161,6 +161,36 @@ class TestDependencyTreeRenderer:
 
         assert compare("eq", renderer.render_uv_tree_style(graph, labels=labels), expected)
 
+    def test_render_uv_tree_style_valid_verbose_expands_shared_subtree(self, renderer) -> None:
+        """Verbose repeats a shared dependency in full; it is not a cycle."""
+        graph = DependencyGraph(
+            [
+                _product("kbot", parents=[]),
+                _product("ithd", parents=["kbot"]),
+                _product("jira", parents=["ithd", "kbot"]),
+            ]
+        )
+
+        assert compare(
+            "eq",
+            renderer.render_uv_tree_style(graph, verbose=True),
+            "jira\n├── ithd\n│   └── kbot\n└── kbot",
+        )
+
+    def test_render_uv_tree_style_valid_verbose_marks_cycle(self, renderer) -> None:
+        """Verbose still flags a node that is its own ancestor."""
+        graph = DependencyGraph([_product("a", parents=["b"]), _product("b", parents=["a"])])
+
+        assert compare("eq", renderer.render_uv_tree_style(graph, verbose=True), "a\n└── b\n    └── a (circular)")
+
+    def test_render_uv_tree_style_valid_disconnected_cycle_kept(self, renderer) -> None:
+        """A cycle disconnected from every root is still rendered."""
+        graph = DependencyGraph(
+            [_product("a", parents=["b"]), _product("b", parents=["a"]), _product("standalone", parents=[])]
+        )
+
+        assert compare("eq", renderer.render_uv_tree_style(graph), "standalone\na\n└── b\n    └── a (already shown)")
+
     def test_render_uv_tree_style_circular_dependencies(
         self, renderer, circular_graph
     ) -> None:
