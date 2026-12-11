@@ -1,7 +1,7 @@
 [project]
 name = "kbot-installer"
-version = "2.0.10"
-requires-python = ">=3.10,<3.13"
+version = "3.0.6"
+requires-python = "~=3.14.0"
 dependencies = [
     "aiofiles",
     "azure-identity>=1.25.3",
@@ -10,7 +10,7 @@ dependencies = [
     "boto3>=1.43.32",
     "click",
     "colorama",
-    "dulwich>=1.2.6",
+    "dulwich>=1.2.9",
     "furl",
     "httpx",
     "hvac>=2.3.0",
@@ -20,7 +20,6 @@ dependencies = [
     "psutil",
     "psycopg[binary]",
     "pydantic-settings",
-    "pygit2",
     "python-dotenv",
     "python-json-logger",
     "requests",
@@ -53,10 +52,8 @@ only-include = ["core/python"]
 "description.xml" = "installer/kbot_installer/description.xml"
 "pyproject.toml" = "installer/kbot_installer/pyproject.toml"
 
-[[tool.uv.index]]
-name = "konverso-aws-private"
-url = "https://konverso-872515286329.d.codeartifact.eu-west-3.amazonaws.com/pypi/private-pypi/simple/"
-publish-url = "https://konverso-872515286329.d.codeartifact.eu-west-3.amazonaws.com/pypi/private-pypi/"
+[tool.uv]
+prerelease = "if-necessary"
 
 [[tool.uv.index]]
 name = "konverso-aws-pypi-proxy"
@@ -69,32 +66,36 @@ deps = [
 ]
 lint = [
     "pylint",
+    "pylint-django[with-django]",
+    "pylint-plugin-utils",
     "ruff",
 ]
-
+test = [
+    "coverage",
+    "pytest",
+    "pytest-asyncio",
+    "pytest-bdd>=9.0.1",
+    "pytest-cov",
+    "pytest-mock",
+    "pytest-randomly",
+    "pytest-xdist",
+]
 typecheck = [
     "ty",
     "mypy-boto3-s3",
     "mypy-boto3-secretsmanager>=1.43.0",
 ]
 
-test = [
-    "pytest",
-    "pytest-asyncio",
-    "pytest-bdd>=9.0.1",
-    "pytest-cov",
-    "pytest-mock",
-]
-
 dev = [
+    { include-group = "deps" },
     { include-group = "lint" },
     { include-group = "typecheck" },
     { include-group = "test" },
+    "psycopg[binary]>=3.2,<4",
 ]
 
 [tool.deptry]
 extend_exclude = [
-    "installer_tests",
     "core/python/utils/setup_workarea.py",
     "core/python/utils/kbot.py",
     "core/python/utils/deps.py",
@@ -112,10 +113,12 @@ known_first_party = [
     "installable",
     "installer_support",
     "interactivity",
+    "kbot_testing",
     "publisher",
     "security",
     "service",
     "storage",
+    "tools",
     "updatable",
     "upgradable",
     "utils",
@@ -128,12 +131,37 @@ python-json-logger = "pythonjsonlogger"
 
 [tool.deptry.per_rule_ignores]
 DEP001 = ["tomllib", "Bot"]
-DEP002 = ["colorama", "furl", "gitpython", "pygit2", "tqdm"]
+DEP002 = ["colorama", "furl", "gitpython", "tqdm"]
 DEP003 = ["botocore", "pydantic"]
-DEP004 = ["pytest", "pytest_bdd"]
+DEP004 = ["coverage", "pytest", "pytest_bdd", "pytest_mock"]
 
-[tool.pytest.ini_options]
-pythonpath = ["core/python"]
+[tool.coverage.run]
+branch = true
+source = ["core/python"]
+omit = [
+    "*/tests/*",
+    "*/conftest.py",
+    "*/migrations/*",
+    "*/*example*",
+    "*/test_*",
+    "*/__pycache__/*",
+    "*/.*",
+    "*/utils_for_unit_tests.py",
+    # Legacy scripts, also excluded from lint and typecheck.
+    "*/gitpassword.py",
+    "*/nexus.py",
+    "*/utils/kbot.py",
+    "*/setup_workarea.py",
+    "*/work_in_progress.py",
+]
+# C tracer: sys.monitoring records a line only once per process, so it misses lines a test re-runs after
+# collection and the per-module gate (--cov-context=test) would not credit them to the module's own test.
+core = "ctrace"
+
+[tool.coverage.report]
+fail_under = 99
+show_missing = true
+skip_covered = true
 
 [tool.ty.environment]
 extra-paths = ["core/python"]
@@ -142,7 +170,6 @@ extra-paths = ["core/python"]
 exclude = [
     "core/python/conftest.py",
     "core/python/**/tests/**",
-    "core/python/installer_tests/**",
     "core/python/git/versioner/examples.py",
     "core/python/utils/setup_workarea.py",
     "core/python/utils/kbot.py",

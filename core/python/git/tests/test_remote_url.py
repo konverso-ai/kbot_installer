@@ -18,7 +18,7 @@ from utils.utils_for_unit_tests import compare
     ],
 )
 def test_detect_remote_scheme_valid_ssh(url: str) -> None:
-    compare("eq", detect_remote_scheme(url), RemoteScheme.SSH)
+    assert compare("eq", detect_remote_scheme(url), RemoteScheme.SSH)
 
 
 @pytest.mark.parametrize(
@@ -31,7 +31,7 @@ def test_detect_remote_scheme_valid_ssh(url: str) -> None:
     ],
 )
 def test_detect_remote_scheme_valid_http(url: str) -> None:
-    compare("eq", detect_remote_scheme(url), RemoteScheme.HTTP)
+    assert compare("eq", detect_remote_scheme(url), RemoteScheme.HTTP)
 
 
 @pytest.mark.parametrize(
@@ -44,15 +44,17 @@ def test_detect_remote_scheme_valid_http(url: str) -> None:
     ],
 )
 def test_detect_remote_scheme_valid_local(url: str) -> None:
-    compare("eq", detect_remote_scheme(url), RemoteScheme.LOCAL)
+    assert compare("eq", detect_remote_scheme(url), RemoteScheme.LOCAL)
 
 
 def test_detect_remote_scheme_valid_anonymous() -> None:
-    compare("eq", detect_remote_scheme("git://github.com/x/y.git"), RemoteScheme.ANONYMOUS)
+    assert compare(
+        "eq", detect_remote_scheme("git://github.com/x/y.git"), RemoteScheme.ANONYMOUS
+    )
 
 
 def test_detect_remote_scheme_valid_strips_surrounding_whitespace() -> None:
-    compare(
+    assert compare(
         "eq",
         detect_remote_scheme("  git@github.com:konverso-ai/kbot.git\n"),
         RemoteScheme.SSH,
@@ -69,8 +71,14 @@ def test_detect_remote_scheme_invalid_unknown_scheme_raises() -> None:
         detect_remote_scheme("ftp://example.com/repo.git")
 
 
-def test_needs_auth_valid_only_for_ssh_and_http() -> None:
-    compare("eq", RemoteScheme.SSH.needs_auth, True)
-    compare("eq", RemoteScheme.HTTP.needs_auth, True)
-    compare("eq", RemoteScheme.LOCAL.needs_auth, False)
-    compare("eq", RemoteScheme.ANONYMOUS.needs_auth, False)
+@pytest.mark.parametrize(
+    ("scheme", "expected"),
+    [
+        (RemoteScheme.SSH, True),
+        (RemoteScheme.HTTP, True),
+        (RemoteScheme.LOCAL, False),
+        (RemoteScheme.ANONYMOUS, False),
+    ],
+)
+def test_needsauth_valid_only_for_ssh_and_http(scheme: RemoteScheme, expected: bool) -> None:
+    assert compare("eq", scheme.needs_auth, expected)

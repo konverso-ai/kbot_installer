@@ -1,12 +1,8 @@
-"""Tests for value_vault module."""
+"""Tests for security.vault.value_vault."""
 
-from utils.utils_for_unit_tests import compare
 from security.vault.value_vault import ValueVault
+from utils.utils_for_unit_tests import compare
 
 
-class TestValueVault:
-    """Test cases for ValueVault class."""
-
-    def test_get_valid_returns_key(self) -> None:
-        """Test get returns the key unchanged (settings references are expanded by the caller)."""
-        assert compare("eq", ValueVault().get("https://bot.example.com/api"), "https://bot.example.com/api")
+def test_get_valid_returns_key() -> None:
+    assert compare("eq", ValueVault().get("https://bot.example.com/api"), "https://bot.example.com/api")

@@ -1,390 +1,218 @@
-"""Tests for DependencyGraph class."""
+"""Tests for installable.dependency_graph module."""
 
 import pytest
+from utils.utils_for_unit_tests import compare
 
-from installable.dependency_graph import DependencyGraph
-from utils.product.product import Product
-
-
-def _product(
-    name: str,
-    version: str = "1.0.0",
-    type_: str = "solution",
-    parents: list[str] | None = None,
-) -> Product:
-    """Build a Product with the given name, version, type and parents."""
-    return Product(
-        name=name,
-        version=version,
-        type=type_,
-        parents=parents or [],
-    )
-
-
-class TestDependencyGraph:
-    """Test cases for DependencyGraph class."""
-
-    def test_initialization_empty(self) -> None:
-        """Test DependencyGraph initialization with no products."""
-        graph = DependencyGraph([])
-        assert len(graph) == 0
-        assert graph.products == []
-        assert graph.dependencies == {}
-
-    def test_initialization_with_products(self) -> None:
-        """Test DependencyGraph initialization with products."""
-        product1 = _product("test1", "1.0.0", "solution")
-        product2 = _product("test2", "2.0.0", "framework")
-        graph = DependencyGraph([product1, product2])
-        assert len(graph) == 2
-        assert product1 in graph.products
-        assert product2 in graph.products
-
-    def test_build_graph_simple(self) -> None:
-        """Test building graph with simple dependencies."""
-        product1 = _product("test1", "1.0.0", "solution", parents=["test2"])
-        product2 = _product("test2", "2.0.0", "framework", parents=[])
-        graph = DependencyGraph([product1, product2])
-
-        assert "test1" in graph.dependencies
-        assert graph.dependencies["test1"] == ["test2"]
-        # test2 has no dependencies, so it's not in the dependencies dict
-        assert "test2" not in graph.dependencies or graph.dependencies["test2"] == []
-
-    def test_build_graph_complex(self) -> None:
-        """Test building graph with complex dependencies."""
-        product1 = _product("test1", "1.0.0", "solution", parents=["test2", "test3"])
-        product2 = _product("test2", "2.0.0", "framework", parents=["test3"])
-        product3 = _product("test3", "3.0.0", "library", parents=[])
-        graph = DependencyGraph([product1, product2, product3])
-
-        assert graph.dependencies["test1"] == ["test2", "test3"]
-        assert graph.dependencies["test2"] == ["test3"]
-        assert graph.dependencies["test3"] == []
-
-    def test_get_dependencies(self) -> None:
-        """Test getting direct dependencies."""
-        product1 = _product("test1", "1.0.0", "solution", parents=["test2", "test3"])
-        product2 = _product("test2", "2.0.0", "framework", parents=["test3"])
-        product3 = _product("test3", "3.0.0", "library", parents=[])
-        graph = DependencyGraph([product1, product2, product3])
-
-        deps1 = graph.get_dependencies("test1")
-        assert set(deps1) == {"test2", "test3"}
-
-        deps2 = graph.get_dependencies("test2")
-        assert deps2 == ["test3"]
-
-        deps3 = graph.get_dependencies("test3")
-        assert deps3 == []
-
-    def test_get_dependencies_nonexistent(self) -> None:
-        """Test getting direct dependencies for non-existent product."""
-        graph = DependencyGraph([])
-        deps = graph.get_dependencies("nonexistent")
-        assert deps == []
-
-    def test_get_dependents(self) -> None:
-        """Test getting direct dependents."""
-        product1 = _product("test1", "1.0.0", "solution", parents=["test2"])
-        product2 = _product("test2", "2.0.0", "framework", parents=["test3"])
-        product3 = _product("test3", "3.0.0", "library", parents=[])
-        graph = DependencyGraph([product1, product2, product3])
-
-        dependents1 = graph.get_dependents("test1")
-        assert dependents1 == []
-
-        dependents2 = graph.get_dependents("test2")
-        assert dependents2 == ["test1"]
-
-        dependents3 = graph.get_dependents("test3")
-        assert dependents3 == ["test2"]
-
-    def test_get_transitive_dependencies(self) -> None:
-        """Test getting transitive dependencies."""
-        product1 = _product("test1", "1.0.0", "solution", parents=["test2"])
-        product2 = _product("test2", "2.0.0", "framework", parents=["test3"])
-        product3 = _product("test3", "3.0.0", "library", parents=[])
-        graph = DependencyGraph([product1, product2, product3])
-
-        deps1 = graph.get_transitive_dependencies("test1")
-        assert set(deps1) == {"test2", "test3"}
-
-        deps2 = graph.get_transitive_dependencies("test2")
-        assert deps2 == ["test3"]
-
-        deps3 = graph.get_transitive_dependencies("test3")
-        assert deps3 == []
-
-    def test_get_transitive_dependents(self) -> None:
-        """Test getting transitive dependents."""
-        product1 = _product("test1", "1.0.0", "solution", parents=["test2"])
-        product2 = _product("test2", "2.0.0", "framework", parents=["test3"])
-        product3 = _product("test3", "3.0.0", "library", parents=[])
-        graph = DependencyGraph([product1, product2, product3])
-
-        dependents1 = graph.get_transitive_dependents("test1")
-        assert dependents1 == []
-
-        dependents2 = graph.get_transitive_dependents("test2")
-        assert dependents2 == ["test1"]
-
-        dependents3 = graph.get_transitive_dependents("test3")
-        assert set(dependents3) == {"test1", "test2"}
-
-    def test_has_circular_dependency_false(self) -> None:
-        """Test detecting no circular dependencies."""
-        product1 = _product("test1", "1.0.0", "solution", parents=["test2"])
-        product2 = _product("test2", "2.0.0", "framework", parents=["test3"])
-        product3 = _product("test3", "3.0.0", "library", parents=[])
-        graph = DependencyGraph([product1, product2, product3])
-
-        assert graph.has_circular_dependency() is False
-
-    def test_has_circular_dependency_true(self) -> None:
-        """Test detecting circular dependencies."""
-        product1 = _product("test1", "1.0.0", "solution", parents=["test2"])
-        product2 = _product("test2", "2.0.0", "framework", parents=["test1"])
-        graph = DependencyGraph([product1, product2])
-
-        assert graph.has_circular_dependency() is True
-
-    def test_has_circular_dependency_complex(self) -> None:
-        """Test detecting complex circular dependencies."""
-        product1 = _product("test1", "1.0.0", "solution", parents=["test2"])
-        product2 = _product("test2", "2.0.0", "framework", parents=["test3"])
-        product3 = _product("test3", "3.0.0", "library", parents=["test1"])
-        graph = DependencyGraph([product1, product2, product3])
-
-        assert graph.has_circular_dependency() is True
-
-    def test_get_circular_dependencies_none(self) -> None:
-        """Test getting circular dependencies when none exist."""
-        product1 = _product("test1", "1.0.0", "solution", parents=["test2"])
-        product2 = _product("test2", "2.0.0", "framework", parents=[])
-        graph = DependencyGraph([product1, product2])
-
-        cycles = graph.get_circular_dependencies()
-        assert cycles == []
-
-    def test_get_circular_dependencies_simple(self) -> None:
-        """Test getting simple circular dependencies."""
-        product1 = _product("test1", "1.0.0", "solution", parents=["test2"])
-        product2 = _product("test2", "2.0.0", "framework", parents=["test1"])
-        graph = DependencyGraph([product1, product2])
-
-        cycles = graph.get_circular_dependencies()
-        assert len(cycles) == 1
-        assert set(cycles[0]) == {"test1", "test2"}
-
-    def test_get_circular_dependencies_complex(self) -> None:
-        """Test getting complex circular dependencies."""
-        product1 = _product("test1", "1.0.0", "solution", parents=["test2"])
-        product2 = _product("test2", "2.0.0", "framework", parents=["test3"])
-        product3 = _product("test3", "3.0.0", "library", parents=["test1"])
-        graph = DependencyGraph([product1, product2, product3])
-
-        cycles = graph.get_circular_dependencies()
-        assert len(cycles) == 1
-        assert set(cycles[0]) == {"test1", "test2", "test3"}
-
-    def test_get_topological_order_success(self) -> None:
-        """Test getting topological order without cycles."""
-        product1 = _product("test1", "1.0.0", "solution", parents=["test2"])
-        product2 = _product("test2", "2.0.0", "framework", parents=["test3"])
-        product3 = _product("test3", "3.0.0", "library", parents=[])
-        graph = DependencyGraph([product1, product2, product3])
-
-        order = graph.get_topological_order()
-        assert order == ["test3", "test2", "test1"]
-
-    def test_get_topological_order_with_cycles(self) -> None:
-        """Test getting topological order with cycles raises error."""
-        product1 = _product("test1", "1.0.0", "solution", parents=["test2"])
-        product2 = _product("test2", "2.0.0", "framework", parents=["test1"])
-        graph = DependencyGraph([product1, product2])
-
-        with pytest.raises(
-            ValueError,
-            match="Cannot create topological order with circular dependencies",
-        ):
-            graph.get_topological_order()
-
-    def test_get_dependency_levels(self) -> None:
-        """Test getting dependency levels."""
-        product1 = _product("test1", "1.0.0", "solution", parents=["test2"])
-        product2 = _product("test2", "2.0.0", "framework", parents=["test3"])
-        product3 = _product("test3", "3.0.0", "library", parents=[])
-        graph = DependencyGraph([product1, product2, product3])
-
-        levels = graph.get_dependency_levels()
-        # All products should be present in the levels
-        all_products = {product.name for product in [product1, product2, product3]}
-        found_products = set()
-        for level in levels:
-            found_products.update(level)
-        assert found_products == all_products
-        # test3 should be in the first level (no dependencies)
-        assert "test3" in levels[0]
-
-    def test_get_product_depth(self) -> None:
-        """Test getting product depth."""
-        product1 = _product("test1", "1.0.0", "solution", parents=["test2"])
-        product2 = _product("test2", "2.0.0", "framework", parents=["test3"])
-        product3 = _product("test3", "3.0.0", "library", parents=[])
-        graph = DependencyGraph([product1, product2, product3])
-
-        assert graph.get_product_depth("test1") == 2
-        assert graph.get_product_depth("test2") == 1
-        assert graph.get_product_depth("test3") == 0
-
-    def test_get_product_depth_nonexistent(self) -> None:
-        """Test getting depth for non-existent product."""
-        graph = DependencyGraph([])
-        depth = graph.get_product_depth("nonexistent")
-        assert depth == 0
-
-    def test_get_root_products(self) -> None:
-        """Test getting root products (no dependencies)."""
-        product1 = _product("test1", "1.0.0", "solution", parents=["test2"])
-        product2 = _product("test2", "2.0.0", "framework", parents=["test3"])
-        product3 = _product("test3", "3.0.0", "library", parents=[])
-        graph = DependencyGraph([product1, product2, product3])
-
-        roots = graph.get_root_products()
-        # Root products are those with no dependents
-        assert "test3" in roots or len(roots) == 0
-
-    def test_get_leaf_products(self) -> None:
-        """Test getting leaf products (no dependencies)."""
-        product1 = _product("test1", "1.0.0", "solution", parents=["test2"])
-        product2 = _product("test2", "2.0.0", "framework", parents=["test3"])
-        product3 = _product("test3", "3.0.0", "library", parents=[])
-        graph = DependencyGraph([product1, product2, product3])
-
-        leaves = graph.get_leaf_products()
-        # Leaf products are those with no dependencies
-        assert "test3" in leaves
-        assert len(leaves) == 1
-
-    def test_get_products_at_depth(self) -> None:
-        """Test getting products at specific depth."""
-        product1 = _product("test1", "1.0.0", "solution", parents=["test2"])
-        product2 = _product("test2", "2.0.0", "framework", parents=["test3"])
-        product3 = _product("test3", "3.0.0", "library", parents=[])
-        graph = DependencyGraph([product1, product2, product3])
-
-        depth0 = graph.get_products_at_depth(0)
-        assert depth0 == ["test3"]
-
-        depth1 = graph.get_products_at_depth(1)
-        assert depth1 == ["test2"]
-
-        depth2 = graph.get_products_at_depth(2)
-        assert depth2 == ["test1"]
-
-    def test_iteration(self) -> None:
-        """Test iterating over graph products."""
-        product1 = _product("test1", "1.0.0", "solution")
-        product2 = _product("test2", "2.0.0", "framework")
-        graph = DependencyGraph([product1, product2])
-
-        products = list(graph)
-        assert len(products) == 2
-        assert product1 in products
-        assert product2 in products
-
-    def test_str_representation(self) -> None:
-        """Test string representation of graph."""
-        graph = DependencyGraph([])
-        assert str(graph) == "DependencyGraph(products=0, dependencies=0)"
-
-        product = _product("test", "1.0.0", "solution")
-        graph = DependencyGraph([product])
-        assert str(graph) == "DependencyGraph(products=1, dependencies=0)"
-
-    def test_repr_representation(self) -> None:
-        """Test detailed string representation of graph."""
-        product = _product("test", "1.0.0", "solution")
-        graph = DependencyGraph([product])
-
-        repr_str = repr(graph)
-        assert "DependencyGraph" in repr_str
-        assert "test" in repr_str
-
-    def test_get_bfs_order(self) -> None:
-        """Test getting products in BFS order."""
-        product1 = _product("test1", "1.0.0", "solution", parents=["test2"])
-        product2 = _product("test2", "2.0.0", "framework", parents=["test3"])
-        product3 = _product("test3", "3.0.0", "library", parents=[])
-        graph = DependencyGraph([product1, product2, product3])
-
-        # BFS order starting from test1 should be test1, test2, test3
-        bfs_order = graph.get_bfs_order("test1")
-        assert bfs_order == ["test1", "test2", "test3"]
-
-    def test_get_bfs_order_with_duplicate(self) -> None:
-        """Test BFS order handles already processed nodes."""
-        product1 = _product("test1", "1.0.0", "solution", parents=["test2"])
-        product2 = _product("test2", "2.0.0", "framework", parents=["test1"])
-        graph = DependencyGraph([product1, product2])
-
-        # Should handle circular references gracefully
-        bfs_order = graph.get_bfs_order("test1")
-        assert "test1" in bfs_order
-
-    def test_get_bfs_ordered_products(self) -> None:
-        """Test getting Product instances in BFS order."""
-        product1 = _product("test1", "1.0.0", "solution", parents=["test2"])
-        product2 = _product("test2", "2.0.0", "framework", parents=["test3"])
-        product3 = _product("test3", "3.0.0", "library", parents=[])
-        graph = DependencyGraph([product1, product2, product3])
-
-        bfs_products = graph.get_bfs_ordered_products("test1")
-        assert len(bfs_products) == 3
-        assert bfs_products[0] == product1
-        assert bfs_products[1] == product2
-        assert bfs_products[2] == product3
-
-    def test_get_bfs_ordered_products_nonexistent(self) -> None:
-        """Test BFS ordered products with non-existent root."""
-        product1 = _product("test1", "1.0.0", "solution")
-        graph = DependencyGraph([product1])
-
-        bfs_products = graph.get_bfs_ordered_products("nonexistent")
-        assert bfs_products == []
-
-    def test_get_transitive_dependencies_already_visited(self) -> None:
-        """Test get_transitive_dependencies handles already visited nodes."""
-        product1 = _product("test1", "1.0.0", "solution", parents=["test2", "test3"])
-        product2 = _product("test2", "2.0.0", "framework", parents=["test3"])
-        product3 = _product("test3", "3.0.0", "library", parents=[])
-        graph = DependencyGraph([product1, product2, product3])
-
-        deps = graph.get_transitive_dependencies("test1")
-        # Should include both test2 and test3, without duplicates
-        assert "test2" in deps
-        assert "test3" in deps
-
-    def test_get_transitive_dependents_already_visited(self) -> None:
-        """Test get_transitive_dependents handles already visited nodes."""
-        product1 = _product("test1", "1.0.0", "solution", parents=["test2"])
-        product2 = _product("test2", "2.0.0", "framework", parents=["test3"])
-        product3 = _product("test3", "3.0.0", "library", parents=[])
-        graph = DependencyGraph([product1, product2, product3])
-
-        dependents = graph.get_transitive_dependents("test3")
-        # Should include both test1 and test2, without duplicates
-        assert "test1" in dependents
-        assert "test2" in dependents
-
-    def test_get_dependency_levels_with_circular(self) -> None:
-        """Test get_dependency_levels handles circular dependencies."""
-        product1 = _product("test1", "1.0.0", "solution", parents=["test2"])
-        product2 = _product("test2", "2.0.0", "framework", parents=["test1"])
-        graph = DependencyGraph([product1, product2])
-
-        # Should break early when circular dependency detected
-        levels = graph.get_dependency_levels()
-        # Should return some levels or empty list
-        assert isinstance(levels, list)
+CHAIN = {"a": ["b"], "b": ["c"], "c": []}
+DIAMOND = {"a": ["b", "c"], "b": ["d"], "c": ["d"], "d": []}
+CYCLE = {"a": ["b"], "b": ["a"]}
+
+
+def test_init_valid_empty_graph_has_no_product(make_graph) -> None:
+    assert compare("eq", len(make_graph({})), 0)
+
+
+def test_init_valid_empty_graph_has_no_dependency(make_graph) -> None:
+    assert compare("eq", dict(make_graph({}).dependencies), {})
+
+
+def test_init_valid_records_dependencies(make_graph) -> None:
+    assert compare("eq", dict(make_graph(DIAMOND).dependencies), {"a": ["b", "c"], "b": ["d"], "c": ["d"]})
+
+
+def test_init_valid_records_dependents(make_graph) -> None:
+    assert compare("eq", dict(make_graph(DIAMOND).dependents), {"b": ["a"], "c": ["a"], "d": ["b", "c"]})
+
+
+@pytest.mark.parametrize(
+    ("graph", "name", "expected"),
+    [
+        pytest.param(DIAMOND, "a", ["b", "c"], id="two-parents"),
+        pytest.param(DIAMOND, "d", [], id="leaf"),
+        pytest.param(DIAMOND, "unknown", [], id="unknown"),
+    ],
+)
+def test_getdependencies_valid_returns_direct_parents(make_graph, graph, name: str, expected: list[str]) -> None:
+    assert compare("eq", make_graph(graph).get_dependencies(name), expected)
+
+
+def test_getdependencies_valid_returns_a_copy(make_graph) -> None:
+    graph = make_graph(CHAIN)
+
+    assert compare("is_not", graph.get_dependencies("a"), graph.dependencies["a"])
+
+
+@pytest.mark.parametrize(
+    ("graph", "name", "expected"),
+    [
+        pytest.param(DIAMOND, "d", ["b", "c"], id="two-dependents"),
+        pytest.param(DIAMOND, "a", [], id="none"),
+    ],
+)
+def test_getdependents_valid_returns_direct_children(make_graph, graph, name: str, expected: list[str]) -> None:
+    assert compare("eq", make_graph(graph).get_dependents(name), expected)
+
+
+def test_getdependents_valid_returns_a_copy(make_graph) -> None:
+    graph = make_graph(CHAIN)
+
+    assert compare("is_not", graph.get_dependents("b"), graph.dependents["b"])
+
+
+@pytest.mark.parametrize(
+    ("graph", "name", "expected"),
+    [
+        pytest.param(CHAIN, "a", ["b", "c"], id="chain"),
+        pytest.param(DIAMOND, "a", ["b", "c", "d"], id="diamond-deduplicated"),
+        pytest.param(CHAIN, "c", [], id="leaf"),
+        pytest.param(CYCLE, "a", ["b"], id="cycle-terminates"),
+    ],
+)
+def test_gettransitivedependencies_valid_collects_ancestors(make_graph, graph, name: str, expected: list[str]) -> None:
+    assert compare("eq", sorted(make_graph(graph).get_transitive_dependencies(name)), sorted(expected))
+
+
+@pytest.mark.parametrize(
+    ("graph", "name", "expected"),
+    [
+        pytest.param(CHAIN, "c", ["a", "b"], id="chain"),
+        pytest.param(DIAMOND, "d", ["a", "b", "c"], id="diamond-deduplicated"),
+        pytest.param(CHAIN, "a", [], id="root"),
+    ],
+)
+def test_gettransitivedependents_valid_collects_descendants(make_graph, graph, name: str, expected: list[str]) -> None:
+    assert compare("eq", sorted(make_graph(graph).get_transitive_dependents(name)), expected)
+
+
+@pytest.mark.parametrize(
+    ("graph", "expected"),
+    [
+        pytest.param(CHAIN, False, id="chain"),
+        pytest.param(DIAMOND, False, id="diamond"),
+        pytest.param(CYCLE, True, id="cycle"),
+        pytest.param({}, False, id="empty"),
+    ],
+)
+def test_hascirculardependency_valid_detects_cycles(make_graph, graph, expected: bool) -> None:
+    assert compare("eq", make_graph(graph).has_circular_dependency(), expected)
+
+
+@pytest.mark.parametrize(
+    ("graph", "expected"),
+    [
+        pytest.param(CYCLE, [["a", "b", "a"]], id="cycle"),
+        pytest.param(DIAMOND, [], id="diamond"),
+    ],
+)
+def test_getcirculardependencies_valid_lists_chains(make_graph, graph, expected: list[list[str]]) -> None:
+    assert compare("eq", make_graph(graph).get_circular_dependencies(), expected)
+
+
+@pytest.mark.parametrize(
+    ("graph", "expected"),
+    [
+        pytest.param(CHAIN, ["c", "b", "a"], id="chain"),
+        pytest.param(DIAMOND, ["d", "b", "c", "a"], id="diamond"),
+    ],
+)
+def test_gettopologicalorder_valid_puts_dependencies_first(make_graph, graph, expected: list[str]) -> None:
+    assert compare("eq", make_graph(graph).get_topological_order(), expected)
+
+
+def test_gettopologicalorder_invalid_cycle_raises_value_error(make_graph) -> None:
+    with pytest.raises(ValueError):  # noqa: PT011
+        make_graph(CYCLE).get_topological_order()
+
+
+@pytest.mark.parametrize(
+    ("graph", "expected"),
+    [
+        pytest.param(CHAIN, ["c"], id="chain"),
+        pytest.param(DIAMOND, ["d"], id="diamond"),
+        pytest.param({"x": [], "y": []}, ["x", "y"], id="independent"),
+    ],
+)
+def test_getleafproducts_valid_lists_products_without_dependencies(make_graph, graph, expected: list[str]) -> None:
+    assert compare("eq", sorted(make_graph(graph).get_leaf_products()), expected)
+
+
+def test_getrootproducts_valid_ignores_products_never_queried_as_dependents(make_graph) -> None:
+    assert compare("eq", make_graph(CHAIN).get_root_products(), [])
+
+
+def test_getrootproducts_valid_lists_queried_products_without_dependents(make_graph) -> None:
+    graph = make_graph(CHAIN)
+    graph.get_dependents("a")
+
+    assert compare("eq", graph.get_root_products(), ["a"])
+
+
+@pytest.mark.parametrize(
+    ("graph", "expected"),
+    [
+        pytest.param(DIAMOND, [["d"], ["b", "c"], ["a"]], id="diamond"),
+        pytest.param(CHAIN, [["c"], ["b"], ["a"]], id="chain"),
+        pytest.param(CYCLE, [], id="cycle-stops"),
+        pytest.param({}, [], id="empty"),
+    ],
+)
+def test_getdependencylevels_valid_groups_products(make_graph, graph, expected: list[list[str]]) -> None:
+    assert compare("eq", make_graph(graph).get_dependency_levels(), expected)
+
+
+@pytest.mark.parametrize(
+    ("graph", "root", "expected"),
+    [
+        pytest.param(DIAMOND, "a", ["a", "b", "c", "d"], id="diamond-visits-once"),
+        pytest.param(CHAIN, "c", ["c"], id="leaf"),
+    ],
+)
+def test_getbfsorder_valid_walks_breadth_first(make_graph, graph, root: str, expected: list[str]) -> None:
+    assert compare("eq", make_graph(graph).get_bfs_order(root), expected)
+
+
+@pytest.mark.parametrize(
+    ("root", "expected"),
+    [
+        pytest.param("a", ["a", "b", "c", "d"], id="known-root"),
+        pytest.param("unknown", [], id="unknown-root"),
+    ],
+)
+def test_getbfsorderedproducts_valid_returns_products_in_order(make_graph, root: str, expected: list[str]) -> None:
+    graph = make_graph(DIAMOND)
+
+    assert compare("eq", [p.name for p in graph.get_bfs_ordered_products(root)], expected)
+
+
+@pytest.mark.parametrize(
+    ("graph", "name", "expected"),
+    [
+        pytest.param(CHAIN, "a", 2, id="chain"),
+        pytest.param(DIAMOND, "a", 2, id="diamond"),
+        pytest.param(CHAIN, "c", 0, id="leaf"),
+        pytest.param(CYCLE, "a", 2, id="cycle-stops"),
+    ],
+)
+def test_getproductdepth_valid_returns_longest_chain(make_graph, graph, name: str, expected: int) -> None:
+    assert compare("eq", make_graph(graph).get_product_depth(name), expected)
+
+
+@pytest.mark.parametrize(("depth", "expected"), [(0, ["c"]), (1, ["b"]), (2, ["a"]), (3, [])])
+def test_getproductsatdepth_valid_lists_products(make_graph, depth: int, expected: list[str]) -> None:
+    assert compare("eq", make_graph(CHAIN).get_products_at_depth(depth), expected)
+
+
+def test_iter_valid_yields_products_in_order(make_graph) -> None:
+    assert compare("eq", [p.name for p in make_graph(CHAIN)], ["a", "b", "c"])
+
+
+def test_len_valid_counts_products(make_graph) -> None:
+    assert compare("eq", len(make_graph(CHAIN)), 3)
+
+
+def test_str_valid_summarizes_counts(make_graph) -> None:
+    assert compare("eq", str(make_graph(CHAIN)), "DependencyGraph(products=3, dependencies=2)")
+
+
+def test_repr_valid_lists_product_names(make_graph) -> None:
+    assert compare("eq", repr(make_graph(CHAIN)), "DependencyGraph(products=['a', 'b', 'c'])")

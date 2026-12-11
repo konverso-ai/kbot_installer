@@ -550,21 +550,52 @@ class DulwichVersioner(StrReprMixin):
             error_msg = f"Failed to remove files from repository: {e}"
             raise VersionerError(error_msg) from e
 
+    @staticmethod
+    def _repo_relative(repo: Repo, files: list[str]) -> list[str]:
+        """Return the paths relative to the working tree, with ``/``; an absolute path out of it raises ValueError."""
+        root = Path(repo.path).resolve()
+        return [Path(path).resolve().relative_to(root).as_posix() if Path(path).is_absolute() else path for path in files]
+
+    @staticmethod
+    def _split_by_head(repo: Repo, files: list[str]) -> tuple[list[str], list[str]]:
+        """Split repository-relative paths into those HEAD holds and the others."""
+        try:
+            tree = cast("Commit", repo[repo.head()]).tree
+        except KeyError:
+            # No commit yet: every staged file is an addition
+            return [], list(files)
+
+        def in_head(path: str) -> bool:
+            try:
+                tree_lookup_path(repo.get_object, tree, path.encode())
+            except KeyError:
+                return False
+            return True
+
+        held = [path for path in files if in_head(path)]
+        return held, [path for path in files if path not in held]
+
     @override
     def unstage(self, repository_path: str | Path, files: list[str]) -> None:
-        """Reset the index entries of ``files`` to HEAD, keeping the working tree."""
+        """Reset the index entries of ``files`` to HEAD, keeping the working tree.
+
+        A staged addition, a file HEAD does not hold, leaves the index as with ``git restore --staged``:
+        Dulwich's restore refuses it.
+        """
         if not files:
             return
 
         try:
             with self._open_repository(repository_path) as repo:
-                porcelain.restore(
-                    repo,
-                    paths=[*files],
-                    staged=True,
-                    worktree=False,
-                )
-        except _DULWICH_ERRORS as e:
+                in_head, added = self._split_by_head(repo, self._repo_relative(repo, files))
+                if in_head:
+                    porcelain.restore(repo, paths=[*in_head], staged=True, worktree=False)
+                if added:
+                    index = repo.open_index()
+                    for path in added:
+                        del index[path.encode()]
+                    index.write()
+        except (*_DULWICH_ERRORS, KeyError, ValueError) as e:
             error_msg = f"Failed to unstage files: {e}"
             raise VersionerError(error_msg) from e
 
@@ -634,6 +665,32 @@ class DulwichVersioner(StrReprMixin):
             tags = [tag.decode() for tag in porcelain.tag_list(repo)]
         return sorted(tags)
 
+    def _fetch_origin(self, repo: Repo) -> None:
+        """Fetch ``origin`` into ``repo``.
+
+        Thin packs are refused: the server may delta new objects against blobs it
+        assumes we hold, but a partial clone (``--filter=blob:none``) lacks them and
+        Dulwich cannot fetch promised objects lazily, so ``add_thin_pack`` fails
+        with ``UnresolvedDeltas``. A self-contained pack works for every clone.
+
+        Raises:
+            RemoteNotFoundError: If the repository has no ``origin`` remote.
+
+        """
+        try:
+            # errstream swallows the transfer progress dulwich would
+            # otherwise print on stdout, in the middle of a report.
+            porcelain.fetch(
+                repo,
+                b"origin",
+                errstream=BytesIO(),
+                thin_packs=False,
+                **self._dulwich_remote_kwargs(),
+            )
+        except KeyError as e:
+            error_msg = "No 'origin' remote found in repository"
+            raise RemoteNotFoundError(error_msg) from e
+
     @override
     def fetch(self, repository_path: str | Path) -> None:
         """Fetch latest changes from the remote repository using Dulwich.
@@ -647,15 +704,7 @@ class DulwichVersioner(StrReprMixin):
         """
         try:
             with self._open_repository(repository_path) as repo:
-                remote_kwargs = self._dulwich_remote_kwargs()
-
-                try:
-                    # errstream swallows the transfer progress dulwich would
-                    # otherwise print on stdout, in the middle of a report.
-                    porcelain.fetch(repo, b"origin", errstream=BytesIO(), **remote_kwargs)
-                except KeyError as e:
-                    error_msg = "No 'origin' remote found in repository"
-                    raise RemoteNotFoundError(error_msg) from e
+                self._fetch_origin(repo)
 
         except _DULWICH_ERRORS as e:
             error_msg = f"Failed to fetch from remote repository: {e}"
@@ -683,16 +732,8 @@ class DulwichVersioner(StrReprMixin):
         """
         try:
             with self._open_repository(repository_path) as repo:
-                remote_kwargs = self._dulwich_remote_kwargs()
                 remote_branch_ref = _REMOTE_BRANCH_PREFIX + branch.encode()
-
-                try:
-                    # errstream swallows the transfer progress dulwich would
-                    # otherwise print on stdout, in the middle of a report.
-                    porcelain.fetch(repo, b"origin", errstream=BytesIO(), **remote_kwargs)
-                except KeyError as e:
-                    error_msg = "No 'origin' remote found in repository"
-                    raise RemoteNotFoundError(error_msg) from e
+                self._fetch_origin(repo)
 
                 self._ensure_remote_branch_exists(repo, remote_branch_ref, branch)
 

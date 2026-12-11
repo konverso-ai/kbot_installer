@@ -1,320 +1,580 @@
-"""Tests for InstallerUpdatable.
+"""Tests for updatable.installer_updatable module."""
 
-Git working copies are real dulwich clones of a local ``origin`` repository,
-so checkout/fetch/pull run the actual code path without any authentication.
-"""
-
-import json
 from pathlib import Path
-from unittest.mock import ANY, MagicMock, patch
+from unittest.mock import NonCallableMagicMock, create_autospec
 
 import pytest
-from dulwich import porcelain
-from dulwich.repo import Repo
-
-from git.versioner.dulwich_versioner import DulwichVersioner
+from downloadable.product_downloadable import LOCAL_BUILD, LOCAL_GIT_WORKING_COPY, LOCAL_SYMLINK
+from git.provider.errors import ProviderError
+from git.versioner.base import VersionerBase
+from git.versioner.errors import DetachedHeadError, VersionerError
+from git.versioner.pull_result import PullResult
+from git.versioner.status import RepoStatus
+from pytest_mock import MockerFixture
 from storage.base import StorageBackendEnum
-from updatable.installer_updatable import InstallerUpdatable
-from utils.product.build import Build
-from utils.product.product import Product
+from updatable.installer_updatable import (
+    InstallerUpdatable,
+    _branch_candidates,
+    _select_target_branch,
+    format_uncommitted_changes,
+)
 from utils.utils_for_unit_tests import compare
+from utils.version import Version
 
-AUTHOR = b"Tester <tester@example.com>"
-VERSIONED_XML = '<product name="demo" version="2026.01" type="solution"/>'
-UNVERSIONED_XML = '<product name="demo" type="solution"/>'
-
-
-def _commit_all(repo: Repo, message: bytes) -> bytes:
-    """Stage everything and commit."""
-    porcelain.add(repo, paths=".")
-    return porcelain.commit(repo, message=message, author=AUTHOR, committer=AUTHOR)
+_MODULE = "updatable.installer_updatable"
 
 
-def _make_upstream(path: Path, branch: str, description_xml: str = VERSIONED_XML) -> None:
-    """Create an upstream repository with an initial commit on branch."""
-    path.mkdir(parents=True)
-    (path / "description.xml").write_text(description_xml, encoding="utf-8")
-    (path / "README").write_text("a", encoding="utf-8")
-    with porcelain.init(str(path)) as repo:
-        repo.refs.set_symbolic_ref(b"HEAD", b"refs/heads/" + branch.encode())
-        _commit_all(repo, b"initial")
 
 
-def _clone(upstream: Path, target: Path, branch: str) -> None:
-    """Clone upstream on branch, with a local branch tracking it."""
-    ref = b"refs/heads/" + branch.encode()
-    with porcelain.clone(str(upstream), str(target), branch=branch.encode()) as repo:
-        repo.refs[ref] = repo.head()
-        repo.refs.set_symbolic_ref(b"HEAD", ref)
+# --- format_uncommitted_changes ---
 
 
-def _commit_upstream(upstream: Path, branch: str) -> bytes:
-    """Commit a README change upstream and point branch at it."""
-    (upstream / "README").write_text("b", encoding="utf-8")
-    with Repo(str(upstream)) as repo:
-        commit = _commit_all(repo, b"upstream change")
-        repo.refs[b"refs/heads/" + branch.encode()] = commit
-    return commit
+@pytest.mark.parametrize(
+    ("changed", "expected"),
+    [
+        pytest.param(["a"], "Uncommitted changes: a", id="one"),
+        pytest.param(list("abcde"), "Uncommitted changes: a, b, c, d, e", id="limit"),
+        pytest.param(list("abcdefg"), "Uncommitted changes: a, b, c, d, e (+2 more)", id="truncated"),
+    ],
+)
+def test_formatuncommittedchanges_valid_lists_paths(changed: list[str], expected: str) -> None:
+    assert compare("eq", format_uncommitted_changes(changed), expected)
 
 
-def _head(path: Path) -> bytes:
-    with Repo(str(path)) as repo:
-        return repo.head()
+# --- _branch_candidates ---
 
 
-def _updatable(installer: Path) -> InstallerUpdatable:
-    return InstallerUpdatable(installer_path=installer, storage_backend=StorageBackendEnum.NEXUS)
+@pytest.mark.parametrize(
+    ("version", "expected"),
+    [
+        pytest.param("", [], id="no-version"),
+        pytest.param("2026.01", ["dev-2026.01", "prod-2026.01"], id="dev-then-prod"),
+    ],
+)
+def test_branchcandidates_valid_version_branches(
+    version: str, expected: list[str], mock_versioner: VersionerBase, make_product
+) -> None:
+    assert compare("eq", _branch_candidates(make_product(version=version)), expected)
 
 
-@pytest.fixture
-def installer(tmp_path: Path) -> Path:
-    """Create an empty installer directory."""
-    path = tmp_path / "installer"
-    path.mkdir()
-    return path
+def test_branchcandidates_valid_deduplicates_same_branch(mocker: MockerFixture, make_product) -> None:
+    mocker.patch(f"{_MODULE}.version_to_branch", autospec=True, return_value="same")
+
+    assert compare("eq", _branch_candidates(make_product(version="2026.01")), ["same"])
 
 
-class TestGitWorkingCopies:
-    """Git working copies are moved to their version branch and pulled."""
-
-    def test_feature_branch_moves_to_dev_release_branch(self, tmp_path: Path, installer: Path) -> None:
-        """A clone on an unrelated branch is checked out on the dev release branch, then pulled."""
-        upstream = tmp_path / "up"
-        _make_upstream(upstream, "master")
-        demo = installer / "demo"
-        _clone(upstream, demo, "master")
-        with Repo(str(demo)) as repo:
-            repo.refs[b"refs/heads/feature"] = repo.head()
-            repo.refs.set_symbolic_ref(b"HEAD", b"refs/heads/feature")
-        new_head = _commit_upstream(upstream, "release-2026.01-dev")
-
-        failed = _updatable(installer)()
-
-        assert compare("eq", failed, [])
-        assert compare("eq", DulwichVersioner().current_branch(demo), "release-2026.01-dev")
-        assert compare("eq", _head(demo), new_head)
-        assert compare("eq", (demo / "README").read_text(encoding="utf-8"), "b")
-
-    def test_prod_release_branch_is_kept_and_pulled(self, tmp_path: Path, installer: Path) -> None:
-        """A clone already on the prod release branch stays on it and gets the upstream commit."""
-        upstream = tmp_path / "up"
-        _make_upstream(upstream, "release-2026.01")
-        demo = installer / "demo"
-        _clone(upstream, demo, "release-2026.01")
-        new_head = _commit_upstream(upstream, "release-2026.01")
-
-        failed = _updatable(installer)()
-
-        assert compare("eq", failed, [])
-        assert compare("eq", DulwichVersioner().current_branch(demo), "release-2026.01")
-        assert compare("eq", _head(demo), new_head)
-
-    def test_dirty_repository_is_skipped_and_others_updated(self, tmp_path: Path, installer: Path) -> None:
-        """A tracked modification fails that product only; the other clone is still pulled."""
-        upstream = tmp_path / "up"
-        _make_upstream(upstream, "release-2026.01-dev")
-        dirty = installer / "dirty"
-        clean = installer / "demo"
-        _clone(upstream, dirty, "release-2026.01-dev")
-        _clone(upstream, clean, "release-2026.01-dev")
-        (dirty / "README").write_text("a-local", encoding="utf-8")
-        old_dirty_head = _head(dirty)
-        new_head = _commit_upstream(upstream, "release-2026.01-dev")
-
-        failed = _updatable(installer)()
-
-        assert compare("eq", failed, ["dirty"])
-        assert compare("eq", (dirty / "README").read_text(encoding="utf-8"), "a-local")
-        assert compare("eq", _head(dirty), old_dirty_head)
-        assert compare("eq", _head(clean), new_head)
-
-    def test_untracked_file_does_not_block_update(self, tmp_path: Path, installer: Path) -> None:
-        """Untracked files are not uncommitted changes: the clone is updated."""
-        upstream = tmp_path / "up"
-        _make_upstream(upstream, "release-2026.01-dev")
-        demo = installer / "demo"
-        _clone(upstream, demo, "release-2026.01-dev")
-        (demo / "notes.txt").write_text("mine", encoding="utf-8")
-        new_head = _commit_upstream(upstream, "release-2026.01-dev")
-
-        failed = _updatable(installer)()
-
-        assert compare("eq", failed, [])
-        assert compare("eq", _head(demo), new_head)
-        assert compare("eq", (demo / "notes.txt").read_text(encoding="utf-8"), "mine")
-
-    def test_detached_head_without_version_fails(self, tmp_path: Path, installer: Path) -> None:
-        """Without a version nor a current branch, no branch can be chosen."""
-        upstream = tmp_path / "up"
-        _make_upstream(upstream, "master", UNVERSIONED_XML)
-        demo = installer / "demo"
-        _clone(upstream, demo, "master")
-        head = _head(demo)
-        (demo / ".git" / "HEAD").write_text(head.decode() + "\n", encoding="utf-8")
-
-        failed = _updatable(installer)()
-
-        assert compare("eq", failed, ["demo"])
-        assert compare("eq", _head(demo), head)
+# --- _select_target_branch ---
 
 
-class TestStorageArtifacts:
-    """Storage downloads are replaced by the latest artifact of their branch."""
-
-    @staticmethod
-    def _write_download(path: Path, commit: str) -> None:
-        path.mkdir(parents=True, exist_ok=True)
-        product = Product(name="acme", build=Build(branch="release-2026.01-dev", commit=commit))
-        (path / "description.xml").write_text('<product name="acme"/>', encoding="utf-8")
-        (path / "description.json").write_text(json.dumps(product.to_json()), encoding="utf-8")
-
-    def _provider_writing(self, commit: str, latest_commit: str | None = None) -> MagicMock:
-        """Build a provider whose artifact holds commit.
-
-        latest_commit is the commit published next to the artifact, None when
-        no description is published (the commit is then read after download).
-        """
-        provider = MagicMock()
-        provider.get_latest_build.return_value = (
-            None if latest_commit is None else Build(branch="release-2026.01-dev", commit=latest_commit)
-        )
-
-        def _clone(_name: str, target: Path, **_kwargs: object) -> None:
-            self._write_download(Path(target), commit)
-
-        provider.clone_and_checkout.side_effect = _clone
-        return provider
-
-    def test_new_commit_replaces_folder(self, installer: Path) -> None:
-        """A newer artifact replaces the whole product folder."""
-        acme = installer / "acme"
-        self._write_download(acme, "old")
-        (acme / "marker").write_text("stale", encoding="utf-8")
-        provider = self._provider_writing("new")
-
-        with patch("updatable.installer_updatable.build_storage_provider", return_value=provider):
-            failed = _updatable(installer)()
-
-        assert compare("eq", failed, [])
-        assert compare("eq", provider.clone_and_checkout.call_args.kwargs["branch"], "release-2026.01-dev")
-        assert compare("eq", (acme / "marker").exists(), False)
-        assert compare("eq", Product.from_json_file(acme / "description.json").build.commit, "new")
-        assert compare("eq", [p.name for p in installer.iterdir()], ["acme"])
-
-    def test_same_commit_keeps_folder(self, installer: Path) -> None:
-        """An artifact at the installed commit leaves the folder untouched."""
-        acme = installer / "acme"
-        self._write_download(acme, "old")
-        (acme / "marker").write_text("kept", encoding="utf-8")
-
-        with patch(
-            "updatable.installer_updatable.build_storage_provider",
-            return_value=self._provider_writing("old"),
-        ):
-            failed = _updatable(installer)()
-
-        assert compare("eq", failed, [])
-        assert compare("eq", (acme / "marker").read_text(encoding="utf-8"), "kept")
-        assert compare("eq", [p.name for p in installer.iterdir()], ["acme"])
-
-    def test_published_installed_commit_skips_download(
-        self, installer: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A latest artifact published at the installed commit is not downloaded and is shown up to date."""
-        monkeypatch.setenv("COLUMNS", "200")  # rich wraps captured output at 80 columns otherwise
-        acme = installer / "acme"
-        self._write_download(acme, "old")
-        provider = self._provider_writing("old", latest_commit="old")
-
-        with patch("updatable.installer_updatable.build_storage_provider", return_value=provider):
-            failed = _updatable(installer)()
-
-        assert compare("eq", failed, [])
-        provider.get_latest_build.assert_called_once_with("acme", "release-2026.01-dev")
-        provider.clone_and_checkout.assert_not_called()
-        assert compare("eq", [p.name for p in installer.iterdir()], ["acme"])
-        # The in-progress line and its final row share a terminal line ('\r'): keep the final one.
-        row = [line for line in capsys.readouterr().out.splitlines() if line.startswith("acme")][-1]
-        assert "Up to date" in row
-        assert "release-2026.01-dev already at old" in row
-
-    def test_published_newer_commit_is_downloaded(self, installer: Path) -> None:
-        """A latest artifact published at another commit is downloaded."""
-        acme = installer / "acme"
-        self._write_download(acme, "old")
-        provider = self._provider_writing("new", latest_commit="new")
-
-        with patch("updatable.installer_updatable.build_storage_provider", return_value=provider):
-            failed = _updatable(installer)()
-
-        assert compare("eq", failed, [])
-        assert compare("eq", Product.from_json_file(acme / "description.json").build.commit, "new")
-
-    def test_failed_swap_restores_previous_folder(self, installer: Path) -> None:
-        """When the new folder cannot be moved into place, the previous one is restored."""
-        acme = installer / "acme"
-        self._write_download(acme, "old")
-        (acme / "marker").write_text("kept", encoding="utf-8")
-        real_rename = Path.rename
-
-        def _rename(self: Path, target: Path) -> Path:
-            # Only the move of the downloaded folder fails, not the restore.
-            if self.parent != installer and self.name == "acme":
-                raise OSError("rename failed")
-            return real_rename(self, target)
-
-        with (
-            patch("updatable.installer_updatable.build_storage_provider", return_value=self._provider_writing("new")),
-            patch.object(Path, "rename", _rename),
-        ):
-            failed = _updatable(installer)()
-
-        assert compare("eq", failed, ["acme"])
-        assert compare("eq", (acme / "marker").read_text(encoding="utf-8"), "kept")
-        assert compare("eq", Product.from_json_file(acme / "description.json").build.commit, "old")
-        assert compare("eq", [p.name for p in installer.iterdir()], ["acme"])
-
-    def test_local_build_never_needs_storage(self, installer: Path) -> None:
-        """A manual build (no description.json) is kept without building a storage provider."""
-        local = installer / "local"
-        local.mkdir()
-        (local / "description.xml").write_text('<product name="local"/>', encoding="utf-8")
-
-        with patch("updatable.installer_updatable.build_storage_provider") as build_provider:
-            failed = _updatable(installer)()
-
-        assert compare("eq", failed, [])
-        build_provider.assert_not_called()
+@pytest.mark.parametrize(
+    ("version", "current", "expected"),
+    [
+        pytest.param("", "feature", "feature", id="no-version-keeps-current"),
+        pytest.param("2026.01", "dev-2026.01", "dev-2026.01", id="current-is-candidate"),
+        pytest.param("2026.01", "feature", "dev-2026.01", id="selected-from-candidates"),
+        pytest.param("2026.01", None, "dev-2026.01", id="detached-selected"),
+    ],
+)
+def test_selecttargetbranch_valid_chooses_branch(
+    version: str, current: str | None, expected: str, mock_versioner: VersionerBase, make_product, tmp_path: Path
+) -> None:
+    assert compare("eq", _select_target_branch(mock_versioner, tmp_path, make_product(version=version), current), expected)
 
 
-class TestBundleInstall:
-    """A bundle install moves to the latest bundle of the same major.minor."""
+@pytest.mark.parametrize(
+    ("version", "selected"),
+    [
+        pytest.param("", None, id="detached-without-version"),
+        pytest.param("2026.01", None, id="no-candidate-exists"),
+    ],
+)
+def test_selecttargetbranch_invalid_raises_value_error(
+    version: str, selected: str | None, mock_versioner: VersionerBase, make_product, tmp_path: Path
+) -> None:
+    mock_versioner.select_branch.return_value = selected
 
-    def test_bundle_downloads_latest_bundle(self, installer: Path) -> None:
-        """The latest bundle is downloaded and the per-product storage loop is not run."""
-        bundle = {"name": "ev-basic", "version": "2025.03.0016", "versions": []}
-        (installer / "bundle.json").write_text(json.dumps(bundle), encoding="utf-8")
-        TestStorageArtifacts._write_download(installer / "acme", "old")  # noqa: SLF001
+    with pytest.raises(ValueError):  # noqa: PT011
+        _select_target_branch(mock_versioner, tmp_path, make_product(version=version), None)
 
-        with (
-            patch("updatable.installer_updatable.build_configured_storage") as build_storage,
-            patch(
-                "updatable.installer_updatable.find_latest_bundle_name",
-                return_value="ev-basic-2025.03.0017",
-            ) as find_latest,
-            patch("updatable.installer_updatable.BundleDownloadable") as bundle_downloadable,
-            patch("updatable.installer_updatable.build_storage_provider") as build_provider,
-        ):
-            failed = _updatable(installer)()
 
-        assert compare("eq", failed, [])
-        build_storage.assert_called_once_with("nexus", area="bundles")
-        assert compare("eq", find_latest.call_args.args[1], "ev-basic")
-        bundle_downloadable.assert_called_once_with(
-            storage_name=StorageBackendEnum.NEXUS,
-            name="ev-basic-2025.03.0017",
-            installer_dir=installer,
-            table=ANY,
-        )
-        bundle_downloadable.return_value.download.assert_called_once_with(installer)
-        build_provider.assert_not_called()
+# --- InstallerUpdatable.__init__ ---
+
+
+@pytest.mark.parametrize(
+    ("attribute", "expected"),
+    [("verbose", False), ("storage_backend", StorageBackendEnum.NEXUS)],
+)
+def test_installerupdatable_valid_init_stores_arguments(
+    attribute: str, expected: object, updatable: InstallerUpdatable
+) -> None:
+    assert compare("eq", getattr(updatable, attribute), expected)
+
+
+def test_installerupdatable_valid_init_stores_installer_path(tmp_path: Path, updatable: InstallerUpdatable) -> None:
+    assert compare("eq", updatable.installer_path, tmp_path)
+
+
+# --- InstallerUpdatable.__call__ ---
+
+
+
+
+@pytest.mark.parametrize(("updated", "expected"), [(True, []), (False, ["demo"])])
+def test_installerupdatable_valid_call_reports_failed_git_copies(
+    updated: bool, expected: list[str], updatable: InstallerUpdatable, git_entries, mock_table_cls, mocker: MockerFixture
+) -> None:
+    git_entries(LOCAL_GIT_WORKING_COPY)
+    mocker.patch.object(InstallerUpdatable, "_update_git_repository", autospec=True, return_value=updated)
+
+    assert compare("eq", updatable(), expected)
+
+
+def test_installerupdatable_valid_call_bundle_updates_bundle(
+    updatable: InstallerUpdatable, git_entries, mock_table_cls, mock_table, mocker: MockerFixture, tmp_path: Path
+) -> None:
+    git_entries(None)
+    (tmp_path / "bundle.json").write_text("{}", encoding="utf-8")
+    update_bundle = mocker.patch.object(InstallerUpdatable, "_update_bundle", autospec=True)
+
+    updatable()
+
+    update_bundle.assert_called_once_with(updatable, mock_table)
+
+
+def test_installerupdatable_valid_call_bundle_skips_storage_loop(
+    updatable: InstallerUpdatable, git_entries, mock_table_cls, mocker: MockerFixture, tmp_path: Path
+) -> None:
+    git_entries(None)
+    (tmp_path / "bundle.json").write_text("{}", encoding="utf-8")
+    mocker.patch.object(InstallerUpdatable, "_update_bundle", autospec=True)
+    update_storage = mocker.patch.object(InstallerUpdatable, "_update_storage_artifact", autospec=True)
+
+    updatable()
+
+    update_storage.assert_not_called()
+
+
+@pytest.mark.parametrize(("updated", "expected"), [(True, []), (False, ["demo"])])
+def test_installerupdatable_valid_call_reports_failed_storage_artifacts(
+    updated: bool, expected: list[str], updatable: InstallerUpdatable, git_entries, mock_table_cls, mocker: MockerFixture
+) -> None:
+    path = git_entries(None)
+    (path / "description.json").write_text("{}", encoding="utf-8")
+    mocker.patch.object(InstallerUpdatable, "_update_storage_artifact", autospec=True, return_value=updated)
+
+    assert compare("eq", updatable(), expected)
+
+
+def test_installerupdatable_valid_call_local_build_without_description_skips_storage(
+    updatable: InstallerUpdatable, git_entries, mock_table_cls, mocker: MockerFixture
+) -> None:
+    git_entries(None)
+    update_storage = mocker.patch.object(InstallerUpdatable, "_update_storage_artifact", autospec=True)
+
+    updatable()
+
+    update_storage.assert_not_called()
+
+
+@pytest.mark.parametrize("kind", [LOCAL_SYMLINK, LOCAL_BUILD])
+def test_installerupdatable_valid_call_reports_kept_local_copies(
+    kind: str, updatable: InstallerUpdatable, git_entries, mock_table_cls, mock_table
+) -> None:
+    git_entries(kind)
+
+    updatable()
+
+    mock_table.complete_installation.assert_called_once_with(
+        product_name="demo", provider_name="local", status="kept", details=f"Kept {kind}"
+    )
+
+
+def test_installerupdatable_valid_call_builds_table_from_verbose_flag(mock_table_cls, mock_service, tmp_path: Path) -> None:
+    InstallerUpdatable(installer_path=tmp_path, storage_backend=StorageBackendEnum.NEXUS, verbose=True)()
+
+    mock_table_cls.assert_called_once_with(verbose=True, show_unchanged=True)
+
+
+# --- InstallerUpdatable._update_git_repository ---
+
+
+def test_updategitrepository_valid_begins_installation(
+    updatable: InstallerUpdatable, mock_versioner, mock_table, make_product, tmp_path: Path
+) -> None:
+    updatable._update_git_repository(tmp_path / "demo", make_product(), mock_table)  # noqa: SLF001
+
+    mock_table.begin_installation.assert_called_once_with("demo")
+
+
+def test_updategitrepository_valid_returns_true_on_success(
+    updatable: InstallerUpdatable, mock_versioner, mock_table, make_product, tmp_path: Path
+) -> None:
+    assert compare("is", updatable._update_git_repository(tmp_path / "demo", make_product(), mock_table), True)  # noqa: SLF001
+
+
+def test_updategitrepository_valid_pulls_current_branch_without_checkout(
+    updatable: InstallerUpdatable, mock_versioner, mock_table, make_product, tmp_path: Path
+) -> None:
+    updatable._update_git_repository(tmp_path / "demo", make_product(), mock_table)  # noqa: SLF001
+
+    mock_versioner.checkout.assert_not_called()
+
+
+def test_updategitrepository_valid_checks_out_version_branch(
+    updatable: InstallerUpdatable, mock_versioner, mock_table, make_product, tmp_path: Path
+) -> None:
+    path = tmp_path / "demo"
+
+    updatable._update_git_repository(path, make_product(version="2026.01"), mock_table)  # noqa: SLF001
+
+    mock_versioner.checkout.assert_called_once_with(path, "dev-2026.01")
+
+
+def test_updategitrepository_valid_pulls_target_branch(
+    updatable: InstallerUpdatable, mock_versioner, mock_table, make_product, tmp_path: Path
+) -> None:
+    path = tmp_path / "demo"
+
+    updatable._update_git_repository(path, make_product(version="2026.01"), mock_table)  # noqa: SLF001
+
+    mock_versioner.pull.assert_called_once_with(path, "dev-2026.01")
+
+
+def test_updategitrepository_valid_detached_head_checks_out_version_branch(
+    updatable: InstallerUpdatable, mock_versioner, mock_table, make_product, tmp_path: Path
+) -> None:
+    path = tmp_path / "demo"
+    mock_versioner.current_branch.side_effect = DetachedHeadError("detached")
+
+    updatable._update_git_repository(path, make_product(version="2026.01"), mock_table)  # noqa: SLF001
+
+    mock_versioner.checkout.assert_called_once_with(path, "dev-2026.01")
+
+
+def test_updategitrepository_valid_reports_moved_commits(
+    updatable: InstallerUpdatable, mock_versioner, mock_table, make_product, tmp_path: Path
+) -> None:
+    updatable._update_git_repository(tmp_path / "demo", make_product(), mock_table)  # noqa: SLF001
+
+    mock_table.complete_installation.assert_called_once_with(
+        product_name="demo", provider_name="git", status="success", details="master aaaaaaaaaa → bbbbbbbbbb"
+    )
+
+
+def test_updategitrepository_valid_reports_up_to_date_branch(
+    updatable: InstallerUpdatable, mock_versioner, mock_table, make_product, tmp_path: Path
+) -> None:
+    mock_versioner.pull.return_value = PullResult(old_commit_id="a", new_commit_id="a")
+
+    updatable._update_git_repository(tmp_path / "demo", make_product(), mock_table)  # noqa: SLF001
+
+    mock_table.complete_installation.assert_called_once_with(
+        product_name="demo", provider_name="git", status="skipped", details="master already up to date"
+    )
+
+
+def test_updategitrepository_valid_uncommitted_changes_return_false(
+    updatable: InstallerUpdatable, mock_versioner, mock_table, make_product, tmp_path: Path
+) -> None:
+    mock_versioner.status.return_value = RepoStatus(unstaged=["a.txt"])
+
+    assert compare("is", updatable._update_git_repository(tmp_path / "demo", make_product(), mock_table), False)  # noqa: SLF001
+
+
+def test_updategitrepository_valid_uncommitted_changes_are_reported(
+    updatable: InstallerUpdatable, mock_versioner, mock_table, make_product, tmp_path: Path
+) -> None:
+    mock_versioner.status.return_value = RepoStatus(unstaged=["a.txt"])
+
+    updatable._update_git_repository(tmp_path / "demo", make_product(), mock_table)  # noqa: SLF001
+
+    mock_table.complete_installation.assert_called_once_with(
+        product_name="demo", provider_name="git", status="error", error_message="Uncommitted changes: a.txt"
+    )
+
+
+def test_updategitrepository_valid_uncommitted_changes_are_not_fetched(
+    updatable: InstallerUpdatable, mock_versioner, mock_table, make_product, tmp_path: Path
+) -> None:
+    mock_versioner.status.return_value = RepoStatus(unstaged=["a.txt"])
+
+    updatable._update_git_repository(tmp_path / "demo", make_product(), mock_table)  # noqa: SLF001
+
+    mock_versioner.fetch.assert_not_called()
+
+
+@pytest.mark.parametrize("error", [VersionerError("boom"), OSError("boom")], ids=["versioner", "os"])
+def test_updategitrepository_invalid_fetch_error_returns_false(
+    error: Exception, updatable: InstallerUpdatable, mock_versioner, mock_table, make_product, tmp_path: Path
+) -> None:
+    mock_versioner.fetch.side_effect = error
+
+    assert compare("is", updatable._update_git_repository(tmp_path / "demo", make_product(), mock_table), False)  # noqa: SLF001
+
+
+def test_updategitrepository_invalid_no_branch_is_reported(
+    updatable: InstallerUpdatable, mock_versioner, mock_table, make_product, tmp_path: Path
+) -> None:
+    mock_versioner.current_branch.side_effect = DetachedHeadError("detached")
+
+    updatable._update_git_repository(tmp_path / "demo", make_product(), mock_table)  # noqa: SLF001
+
+    mock_table.complete_installation.assert_called_once_with(
+        product_name="demo",
+        provider_name="git",
+        status="error",
+        error_message="Detached HEAD and no version in description.xml: cannot choose a branch",
+    )
+
+
+# --- InstallerUpdatable._update_storage_artifact ---
+
+
+def test_updatestorageartifact_valid_begins_installation(
+    updatable: InstallerUpdatable, mock_provider, mock_table, make_product, installed_product: Path
+) -> None:
+    updatable._update_storage_artifact(installed_product, make_product(), mock_table)  # noqa: SLF001
+
+    mock_table.begin_installation.assert_called_once_with("demo")
+
+
+def test_updatestorageartifact_invalid_without_build_branch_returns_false(
+    updatable: InstallerUpdatable, mock_provider, mock_table, make_product, installed_product: Path
+) -> None:
+    assert compare("is", updatable._update_storage_artifact(installed_product, make_product(), mock_table), False)  # noqa: SLF001
+
+
+def test_updatestorageartifact_invalid_without_build_branch_is_reported(
+    updatable: InstallerUpdatable, mock_provider, mock_table, make_product, installed_product: Path
+) -> None:
+    updatable._update_storage_artifact(installed_product, make_product(), mock_table)  # noqa: SLF001
+
+    mock_table.complete_installation.assert_called_once_with(
+        product_name="demo",
+        provider_name="storage",
+        status="error",
+        error_message="No build branch in description.json",
+    )
+
+
+def test_updatestorageartifact_valid_builds_provider_from_backend(
+    updatable: InstallerUpdatable, mock_build_provider, mock_table, make_product, installed_product: Path
+) -> None:
+    updatable._update_storage_artifact(installed_product, make_product(branch="rel", commit="old"), mock_table)  # noqa: SLF001
+
+    mock_build_provider.assert_called_once_with(StorageBackendEnum.NEXUS)
+
+
+def test_updatestorageartifact_valid_reuses_cached_provider(
+    updatable: InstallerUpdatable, mock_build_provider, mock_table, make_product, installed_product: Path
+) -> None:
+    updatable._storage_provider = mock_build_provider.return_value  # noqa: SLF001
+
+    updatable._update_storage_artifact(installed_product, make_product(branch="rel", commit="old"), mock_table)  # noqa: SLF001
+
+    mock_build_provider.assert_not_called()
+
+
+def test_updatestorageartifact_valid_published_installed_commit_skips_download(
+    updatable: InstallerUpdatable, mock_provider, mock_table, make_product, installed_product: Path
+) -> None:
+    mock_provider.get_latest_build.return_value = make_product(branch="rel", commit="old").build
+
+    updatable._update_storage_artifact(installed_product, make_product(branch="rel", commit="old"), mock_table)  # noqa: SLF001
+
+    mock_provider.clone_and_checkout.assert_not_called()
+
+
+def test_updatestorageartifact_valid_published_installed_commit_is_reported_up_to_date(
+    updatable: InstallerUpdatable, mock_provider, mock_table, make_product, installed_product: Path
+) -> None:
+    mock_provider.get_latest_build.return_value = make_product(branch="rel", commit="old").build
+
+    updatable._update_storage_artifact(installed_product, make_product(branch="rel", commit="old"), mock_table)  # noqa: SLF001
+
+    mock_table.complete_installation.assert_called_once_with(
+        product_name="demo", provider_name="storage", status="skipped", details="rel already at old"
+    )
+
+
+def test_updatestorageartifact_valid_queries_latest_build_of_branch(
+    updatable: InstallerUpdatable, mock_provider, mock_table, make_product, installed_product: Path
+) -> None:
+    updatable._update_storage_artifact(installed_product, make_product(branch="rel", commit="old"), mock_table)  # noqa: SLF001
+
+    mock_provider.get_latest_build.assert_called_once_with("demo", "rel")
+
+
+def test_updatestorageartifact_valid_downloads_branch_artifact(
+    updatable: InstallerUpdatable, mock_provider, make_download, mock_product_cls, mock_table, make_product, installed_product: Path
+) -> None:
+    make_download()
+
+    updatable._update_storage_artifact(installed_product, make_product(branch="rel", commit="old"), mock_table)  # noqa: SLF001
+
+    mock_provider.clone_and_checkout.assert_called_once_with("demo", mock_provider.clone_and_checkout.call_args.args[1], branch="rel")
+
+
+def test_updatestorageartifact_valid_new_commit_replaces_folder(
+    updatable: InstallerUpdatable, make_download, mock_product_cls, mock_table, make_product, installed_product: Path
+) -> None:
+    make_download()
+
+    updatable._update_storage_artifact(installed_product, make_product(branch="rel", commit="old"), mock_table)  # noqa: SLF001
+
+    assert compare("eq", (installed_product / "marker").exists(), False)
+
+
+def test_updatestorageartifact_valid_new_commit_returns_true(
+    updatable: InstallerUpdatable, make_download, mock_product_cls, mock_table, make_product, installed_product: Path
+) -> None:
+    make_download()
+
+    assert compare("is", updatable._update_storage_artifact(installed_product, make_product(branch="rel", commit="old"), mock_table), True)  # noqa: SLF001
+
+
+def test_updatestorageartifact_valid_new_commit_leaves_no_temporary_folder(
+    updatable: InstallerUpdatable, make_download, mock_product_cls, mock_table, make_product, installed_product: Path
+) -> None:
+    make_download()
+
+    updatable._update_storage_artifact(installed_product, make_product(branch="rel", commit="old"), mock_table)  # noqa: SLF001
+
+    assert compare("eq", [p.name for p in installed_product.parent.iterdir()], ["demo"])
+
+
+def test_updatestorageartifact_valid_new_commit_is_reported(
+    updatable: InstallerUpdatable, make_download, mock_product_cls, mock_table, make_product, installed_product: Path
+) -> None:
+    make_download()
+
+    updatable._update_storage_artifact(installed_product, make_product(branch="rel", commit="old"), mock_table)  # noqa: SLF001
+
+    mock_table.complete_installation.assert_called_once_with(
+        product_name="demo", provider_name="storage", status="success", details="rel old → new"
+    )
+
+
+def test_updatestorageartifact_valid_download_without_description_json_replaces_folder(
+    updatable: InstallerUpdatable, make_download, mock_product_cls, mock_table, make_product, installed_product: Path
+) -> None:
+    make_download(description=False)
+
+    updatable._update_storage_artifact(installed_product, make_product(branch="rel", commit="old"), mock_table)  # noqa: SLF001
+
+    mock_table.complete_installation.assert_called_once_with(
+        product_name="demo", provider_name="storage", status="success", details="rel old → "
+    )
+
+
+def test_updatestorageartifact_valid_same_downloaded_commit_keeps_folder(
+    updatable: InstallerUpdatable, make_download, mock_product_cls, mock_table, make_product, installed_product: Path
+) -> None:
+    make_download()
+
+    updatable._update_storage_artifact(installed_product, make_product(branch="rel", commit="new"), mock_table)  # noqa: SLF001
+
+    assert compare("eq", (installed_product / "marker").read_text(encoding="utf-8"), "old")
+
+
+def test_updatestorageartifact_valid_same_downloaded_commit_is_reported_up_to_date(
+    updatable: InstallerUpdatable, make_download, mock_product_cls, mock_table, make_product, installed_product: Path
+) -> None:
+    make_download()
+
+    updatable._update_storage_artifact(installed_product, make_product(branch="rel", commit="new"), mock_table)  # noqa: SLF001
+
+    mock_table.complete_installation.assert_called_once_with(
+        product_name="demo", provider_name="storage", status="skipped", details="rel already at new"
+    )
+
+
+def test_updatestorageartifact_invalid_archive_without_description_xml_is_reported(
+    updatable: InstallerUpdatable, make_download, mock_product_cls, mock_table, make_product, installed_product: Path
+) -> None:
+    make_download(xml=False)
+
+    updatable._update_storage_artifact(installed_product, make_product(branch="rel", commit="old"), mock_table)  # noqa: SLF001
+
+    mock_table.complete_installation.assert_called_once_with(
+        product_name="demo",
+        provider_name="storage",
+        status="error",
+        error_message="Downloaded archive has no description.xml",
+    )
+
+
+def test_updatestorageartifact_invalid_provider_error_returns_false(
+    updatable: InstallerUpdatable, mock_provider, mock_table, make_product, installed_product: Path
+) -> None:
+    mock_provider.get_latest_build.side_effect = ProviderError("boom")
+
+    assert compare("is", updatable._update_storage_artifact(installed_product, make_product(branch="rel", commit="old"), mock_table), False)  # noqa: SLF001
+
+
+def test_updatestorageartifact_invalid_failed_swap_restores_previous_folder(
+    updatable: InstallerUpdatable, make_download, mock_product_cls, fail_swap, mock_table, make_product, installed_product: Path
+) -> None:
+    make_download()
+
+    updatable._update_storage_artifact(installed_product, make_product(branch="rel", commit="old"), mock_table)  # noqa: SLF001
+
+    assert compare("eq", (installed_product / "marker").read_text(encoding="utf-8"), "old")
+
+
+# --- InstallerUpdatable._report_up_to_date / _report_error ---
+
+
+def test_reportuptodate_valid_returns_true(mock_table, tmp_path: Path) -> None:
+    assert compare("is", InstallerUpdatable._report_up_to_date(mock_table, tmp_path / "demo", "rel", "0123456789abc"), True)  # noqa: SLF001
+
+
+def test_reporterror_valid_returns_false(mock_table, tmp_path: Path) -> None:
+    assert compare("is", InstallerUpdatable._report_error(mock_table, tmp_path / "demo", "git", "boom"), False)  # noqa: SLF001
+
+
+def test_reporterror_valid_records_error_row(mock_table, tmp_path: Path) -> None:
+    InstallerUpdatable._report_error(mock_table, tmp_path / "demo", "git", "boom")  # noqa: SLF001
+
+    mock_table.complete_installation.assert_called_once_with(
+        product_name="demo", provider_name="git", status="error", error_message="boom"
+    )
+
+
+# --- InstallerUpdatable._update_bundle ---
+
+
+
+
+def test_updatebundle_valid_opens_bundles_area_of_backend(
+    updatable: InstallerUpdatable, bundle_mocks, mock_table
+) -> None:
+    updatable._update_bundle(mock_table)  # noqa: SLF001
+
+    bundle_mocks.storage.assert_called_once_with("nexus", area="bundles")
+
+
+def test_updatebundle_valid_looks_up_latest_bundle_of_same_version_line(
+    updatable: InstallerUpdatable, bundle_mocks, mock_table
+) -> None:
+    updatable._update_bundle(mock_table)  # noqa: SLF001
+
+    bundle_mocks.find_latest.assert_called_once_with(bundle_mocks.storage.return_value, "ev-basic", bundle_mocks.current.version)
+
+
+def test_updatebundle_valid_builds_downloadable_for_latest_bundle(
+    updatable: InstallerUpdatable, bundle_mocks, mock_table, tmp_path: Path
+) -> None:
+    updatable._update_bundle(mock_table)  # noqa: SLF001
+
+    bundle_mocks.downloadable.assert_called_once_with(
+        storage_name=StorageBackendEnum.NEXUS, name="ev-basic-2025.03.0017", installer_dir=tmp_path, table=mock_table
+    )
+
+
+def test_updatebundle_valid_downloads_into_installer_path(
+    updatable: InstallerUpdatable, bundle_mocks, mock_table, tmp_path: Path
+) -> None:
+    updatable._update_bundle(mock_table)  # noqa: SLF001
+
+    bundle_mocks.downloadable.return_value.download.assert_called_once_with(tmp_path)
