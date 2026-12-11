@@ -49,7 +49,7 @@ class TestCLI:
         assert "version" in options
 
     def test_only_expected_commands_are_exposed(self) -> None:
-        """Only the download, list, install, update, upgrade, uninstall, load, learn, and set-admin-password commands are exposed."""
+        """Only the download, list, install, update, upgrade, uninstall, load, learn, set-admin-password, and version commands are exposed."""
         commands = {cmd.name for cmd in cli.commands.values()}
         assert commands == {
             "download",
@@ -61,6 +61,7 @@ class TestCLI:
             "load",
             "learn",
             "set-admin-password",
+            "version",
         }
 
 

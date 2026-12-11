@@ -4,6 +4,7 @@ import pytest
 
 from installable.dependency_graph import DependencyGraph
 from utils.product.product import Product
+from utils.utils_for_unit_tests import compare
 
 
 def _product(
@@ -251,9 +252,8 @@ class TestDependencyGraph:
         product3 = _product("test3", "3.0.0", "library", parents=[])
         graph = DependencyGraph([product1, product2, product3])
 
-        roots = graph.get_root_products()
         # Root products are those with no dependents
-        assert "test3" in roots or len(roots) == 0
+        assert compare("eq", graph.get_root_products(), ["test1"])
 
     def test_get_leaf_products(self) -> None:
         """Test getting leaf products (no dependencies)."""
