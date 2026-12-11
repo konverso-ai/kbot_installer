@@ -30,7 +30,7 @@ from utils.product.product import Product
 ProcessHandler = Callable[[list[str]], "tuple[int, str, str] | None"]
 
 # Remote hosts the git providers clone from, mapped to the provider name.
-GIT_HOSTS = {"github.com": "github", "bitbucket.org": "bitbucket"}
+GIT_HOSTS = {"github.com": "github", "bitbucket.org": "bitbucket", "ssh.bitbucket.org": "bitbucket"}
 
 
 def product_xml(name: str, type_: str = "solution", parents: list[str] | None = None, version: str = "") -> str:
