@@ -5,6 +5,7 @@ import pytest
 from installable.dependency_graph import DependencyGraph
 from installable.renderer import DependencyTreeRenderer
 from utils.product.product import Product
+from utils.utils_for_unit_tests import compare
 
 
 def _product(
@@ -129,17 +130,36 @@ class TestDependencyTreeRenderer:
         """Test rendering graph with dependencies in UV tree style."""
         result = renderer.render_uv_tree_style(simple_graph)
 
-        # Should contain all product names
-        assert "root1" in result
-        assert "root2" in result
-        assert "dep1" in result
-        assert "dep2" in result
-        assert "leaf1" in result
-        assert "leaf2" in result
+        assert compare(
+            "eq",
+            result,
+            "leaf1\n└── dep1\n    └── root1\n"
+            "leaf2\n└── dep2\n    ├── root1 (already shown)\n    └── root2",
+        )
 
-        # Should have tree structure characters
-        assert "├──" in result or "└──" in result
-        assert "│" in result
+    @pytest.mark.parametrize(
+        ("labels", "expected"),
+        [
+            (None, "jira\n├── ithd\n│   └── kbot\n└── kbot (already shown)"),
+            (
+                {"jira": "1 [a]", "kbot": "2 [b]"},
+                "jira 1 [a]\n├── ithd\n│   └── kbot 2 [b]\n└── kbot (already shown)",
+            ),
+        ],
+    )
+    def test_render_uv_tree_style_valid_layout(
+        self, renderer, labels, expected
+    ) -> None:
+        """Only top products are roots, dependencies hang under their parent, labels follow names."""
+        graph = DependencyGraph(
+            [
+                _product("kbot", parents=[]),
+                _product("ithd", parents=["kbot"]),
+                _product("jira", parents=["ithd", "kbot"]),
+            ]
+        )
+
+        assert compare("eq", renderer.render_uv_tree_style(graph, labels=labels), expected)
 
     def test_render_uv_tree_style_circular_dependencies(
         self, renderer, circular_graph

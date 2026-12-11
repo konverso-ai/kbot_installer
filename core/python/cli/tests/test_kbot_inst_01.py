@@ -2,11 +2,14 @@
 
 from pathlib import Path
 
+from dulwich.repo import Repo
 from pytest_bdd import given, scenarios, then
 
 from cli import commands
+from cli.tests.bdd.fakes import product_xml
 from cli.tests.bdd.steps_common import step
 from cli.tests.bdd.environment import Environment
+from utils.product.product import Product
 
 scenarios("features/KBOT-INST-01.feature")
 
@@ -46,3 +49,20 @@ def same_output(env: Environment, cmdline: str) -> None:
     other = env.run(cmdline)
     env.result = first
     assert (other.output, other.exit_code) == (first.output, first.exit_code)
+
+
+@given(step('the product "{name}" in "{directory}" declares version "{version}"'))
+def declared_version(env: Environment, name: str, directory: str, version: str) -> None:
+    """Rewrite a product's description.xml with a version, keeping its type and parents."""
+    description = env.path(directory) / name / "description.xml"
+    product = Product.from_xml_file(description)
+    description.write_text(product_xml(name, product.type, product.parent_names, version), encoding="utf-8")
+
+
+@then(step('the output contains "{text}" followed by the head commit of "{path}"'))
+def output_with_head_commit(env: Environment, text: str, path: str) -> None:
+    """Check the output holds text followed by the first 10 characters of a working copy's HEAD."""
+    assert env.result is not None
+    with Repo(str(env.path(path))) as repo:
+        expected = text + repo.head().decode()[:10]
+    assert expected in env.result.output, env.result.output

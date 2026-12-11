@@ -2,9 +2,15 @@
 
 from pathlib import Path
 
+from downloadable.bundle_downloadable import LOCAL_BUNDLE_FILE_NAME
+from downloadable.product_downloadable import ProductDownloadable
+from git.versioner.base import VersionerBase
+from git.versioner.errors import VersionerError
+from git.versioner.factory import add_versioner
 from installable.dependency_graph import DependencyGraph
 from installable.renderer import DependencyTreeRenderer
 from installer_support.installation_table import InstallationTable
+from utils.bundle import Bundle
 from utils.Logger import logger
 from utils.product.product import Product
 
@@ -78,6 +84,36 @@ class InstallerService:
         """
         return self.installation_table
 
+    def installed_bundle(self) -> Bundle | None:
+        """Read the bundle the installer directory was installed from.
+
+        Returns:
+            The bundle described by ``bundle.json``, or None if the installer
+            directory holds no ``bundle.json``.
+
+        """
+        path = self.installer_dir / LOCAL_BUNDLE_FILE_NAME
+        if not path.is_file():
+            return None
+        return Bundle.from_json(path.read_text(encoding="utf-8"))
+
+    def render_version_tree(self) -> str:
+        """Render the installed products as a dependency tree with their version and commit.
+
+        Returns:
+            The tree of ``list --tree``, each product's first line followed by
+            ``<version> @ <commit> [<origin> <branch>]``, or a message when no
+            product is installed.
+
+        """
+        entries = self.load_product_dirs()
+        if not entries:
+            return "No products installed."
+        versioner = add_versioner(name="dulwich")
+        labels = {product.name: _version_label(path, product, versioner) for path, product in entries}
+        graph = DependencyGraph([product for _, product in entries])
+        return DependencyTreeRenderer().render_uv_tree_style(graph, labels=labels)
+
     def load_products_from_disk(self) -> list[Product]:
         """Load Product objects from the installer directory.
 
@@ -122,3 +158,34 @@ class InstallerService:
             entries.append((item, product))
 
         return entries
+
+
+def _version_label(path: Path, product: Product, versioner: VersionerBase) -> str:
+    """Describe the version, commit and origin of an installed product.
+
+    A git working copy (in place or behind a symlink) gives its checked-out
+    branch and HEAD; otherwise the build details of ``description.json`` are used.
+
+    Args:
+        path: Folder of the product in the installer directory.
+        product: Product loaded from that folder.
+        versioner: Versioner reading the git HEAD of working copies.
+
+    Returns:
+        ``<version> @ <commit, 10 characters> [<origin> <branch>]``, unknown parts left out.
+
+    """
+    origin = ProductDownloadable.local_copy_kind(path) or "storage"
+    branch = commit = ""
+    if (path / ".git").exists():
+        try:
+            branch = versioner.describe_head(path)
+            commit = versioner.head_commit_id(path)
+        except VersionerError as e:
+            log.warning("Cannot read the git HEAD of '%s': %s", path, e)
+            branch = commit = ""
+    elif product.build:
+        branch, commit = product.build.branch, product.build.commit
+    where = " ".join(part for part in (origin, branch) if part)
+    parts = (product.version.to_json_str(), f"@ {commit[:10]}" if commit else "", f"[{where}]")
+    return " ".join(part for part in parts if part)
