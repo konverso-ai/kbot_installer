@@ -2,13 +2,13 @@
 
 import os
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import datetime
 from pathlib import Path
 
 import click
 
-from database.base import DbSettings
+from database.base import DatabaseBackend, DbSettings
 from database.factory import build_database, create_database
 from database.internal_database import InternalDatabase
 from database.postgres_cluster import major_version
@@ -18,8 +18,16 @@ from downloadable.factory import build_downloadable
 from git.models import GitProvider
 from installable.dependency_graph import DependencyGraph
 from installable.factory import build_workarea
+from installable.workarea_installable import KBOT_2026_01
 from installer_support.installer_service import InstallerService
-from installer_support.kbot_commands import run_kbot_command, run_kbot_load, run_workarea_script, validate_license
+from installer_support.kbot_commands import (
+    convert_product_settings,
+    persist_products,
+    run_kbot_command,
+    run_kbot_load,
+    run_workarea_script,
+    validate_license,
+)
 from installer_support.logging_config import setup_logging
 from installer_support.python_requirements import install_product_python_requirements
 from installer_support.thirdparty_env import prepend_thirdparty_ld_library_path, resolve_pg_dir_str, resolve_pg_version
@@ -29,6 +37,9 @@ from updatable.installer_updatable import InstallerUpdatable
 from updatable.workarea_updatable import WorkareaUpdatable
 from upgradable.errors import UpgradeError
 from upgradable.installer_upgradable import InstallerUpgradable
+from utils.product.product import Product
+from utils.version import Version
+from workarea.utils import clear_workarea, remove_installer_links
 
 # Setup logging from configuration file
 setup_logging()
@@ -114,7 +125,7 @@ def cli(ctx: click.Context) -> None:
 @click.option(
     "--storage",
     type=_STORAGE_CHOICES,
-    default=StorageBackendEnum.NEXUS.value,
+    default=StorageBackendEnum.AZURE.value,
     show_default=True,
     help="Storage backend to use when the storage provider is selected.",
 )
@@ -133,7 +144,7 @@ def download(
     *,
     no_rec: bool = False,
     provider: tuple[str, ...] = (),
-    storage: str = StorageBackendEnum.NEXUS.value,
+    storage: str = StorageBackendEnum.AZURE.value,
     verbose: bool = False,
 ) -> None:
     """Download kbot products from a product version or a bundle descriptor.
@@ -424,7 +435,7 @@ def _build_schema_paths(installer_path: Path) -> list[Path]:
 @click.option(
     "--storage",
     type=_STORAGE_CHOICES,
-    default=StorageBackendEnum.NEXUS.value,
+    default=StorageBackendEnum.AZURE.value,
     show_default=True,
     help="Storage backend to use when the storage provider is selected.",
 )
@@ -513,6 +524,16 @@ def _build_schema_paths(installer_path: Path) -> list[Path]:
     default=False,
     help="Delete an existing '--workarea-dir' before installing, instead of cancelling.",
 )
+@click.option(
+    "--from-dump",
+    type=click.Path(exists=True, dir_okay=False),
+    default=None,
+    help=(
+        "Restore this database dump ('dump_db.sh', 'uninstall --backup-file') instead of creating an empty "
+        "database, then upgrade it ('upgrade_db.sh', 'upgrade_patch.sh'). The dump holds the users: "
+        "the admin password is neither read nor set."
+    ),
+)
 def install(
     installer_dir: str,
     workarea_dir: str,
@@ -521,7 +542,7 @@ def install(
     bundle: str | None,
     *,
     provider: tuple[str, ...] = (),
-    storage: str = StorageBackendEnum.NEXUS.value,
+    storage: str = StorageBackendEnum.AZURE.value,
     db_host: str | None = None,
     db_port: int = 5432,
     db_user: str = "kbot_db_user",
@@ -534,6 +555,7 @@ def install(
     no_admin_password: bool = False,
     verbose: bool = False,
     force_recreate: bool = False,
+    from_dump: str | None = None,
 ) -> None:
     """Install a kbot product or bundle: build the installer, workarea, and database.
 
@@ -548,9 +570,17 @@ def install(
     in dependency order (dependencies before the products that depend on them).
     The users, roles and permissions are then loaded (all the data with
     '--with-load') and the 'admin' password is set from 'KBOT_ADMIN_PASSWORD'
-    (or generated with '--no-admin-password'). If '--workarea-dir' already
-    exists, the installation is cancelled before anything is downloaded or
-    built, unless '--force-recreate' is given, in which case the existing
+    (or generated with '--no-admin-password').
+
+    With '--from-dump', the database is restored from the dump instead (a
+    'var/db' left by 'uninstall' is first moved to 'var/db_pg<major>_<timestamp>'),
+    then upgraded ('upgrade_db.sh', 'upgrade_patch.sh'); the installed products
+    versions are recorded, all the data is loaded with '--with-load'.
+
+    If '--workarea-dir' already exists, the installation is cancelled before
+    anything is downloaded or built, unless it only holds the 'var/' directory
+    left by 'uninstall' (reused; its internal database 'var/db' requires
+    '--from-dump') or '--force-recreate' is given, in which case the existing
     directory is deleted first.
 
     \b
@@ -561,84 +591,47 @@ def install(
             --workarea-dir ~/dev/work --installer-dir ~/dev/installer
         kbot-installer install -p site-konverso -v 2025.03-dev --force-recreate --no-admin-password \\
             --workarea-dir ~/dev/work --installer-dir ~/dev/installer
+        kbot-installer install -p site-konverso -v 2026.01 --from-dump ~/backups/kbot.sql
 
     """
     if not bundle and not version:
         msg = "Option '-v/--version' is required when installing a product without '-b/--bundle'."
         raise click.UsageError(msg)
 
+    dump_path = None if from_dump is None else Path(from_dump).expanduser().resolve()
     # Resolved before anything is downloaded: the 'admin' account is created by every install
-    admin_password, generated_admin_password = resolve_admin_password(no_password=no_admin_password)
+    # (a dump already holds it).
+    admin_password, generated_admin_password = (
+        (None, None) if dump_path is not None else resolve_admin_password(no_password=no_admin_password)
+    )
 
     installer_path = Path(installer_dir)
     workarea_path = Path(workarea_dir)
-
-    if workarea_path.exists():
-        if not force_recreate:
-            click.echo(
-                f"Workarea directory '{workarea_path}' already exists. Installation cancelled.",
-                err=True,
-            )
-            raise click.Abort
-        click.echo(f"Deleting existing workarea directory '{workarea_path}' (--force-recreate)...")
-        shutil.rmtree(workarea_path)
+    _prepare_workarea_dir(workarea_path, force_recreate=force_recreate, from_dump=dump_path)
 
     try:
-        storage_backend = StorageBackendEnum(storage)
-        downloadable = build_downloadable(
+        _run_install(
+            installer_path=installer_path,
+            workarea_path=workarea_path,
             product=product,
             version=version,
             bundle=bundle,
-            installer_path=installer_path,
             provider=provider,
-            storage_backend=storage_backend,
-            include_dependencies=True,
-            verbose=verbose,
-        )
-        downloadable.download(installer_path)
-
-        build_workarea(installer_path=installer_path, workarea_path=workarea_path).install()
-        validate_license(workarea_path)
-
-        if not skip_python_requirements:
-            install_product_python_requirements(installer_path)
-
-        password, generated_password = resolve_db_password(db_password, no_password=no_db_password)
-        schema_paths = _build_schema_paths(installer_path)
-
-        # A 'psql' client (from the same 3rdparty PG_DIR) is required in every
-        # mode to apply schema/upgrade files, even against an external database.
-        pg_dir = _resolve_pg_dir(installer_path)
-        prepend_thirdparty_ld_library_path(installer_path)
-
-        build_database(
-            schema_paths=schema_paths,
+            storage=storage,
             db_host=db_host,
             db_port=db_port,
             db_user=db_user,
-            password=password,
+            db_password=db_password,
             db_name=db_name,
-            workarea_path=workarea_path,
-            pg_dir=pg_dir,
-            admin_password=os.environ.get("PG_ADMIN_PASSWORD", "postgres"),
-        )
-        if generated_password is not None:
-            click.echo(f"Generated database password for '{db_user}': {generated_password}")
-
-        _load_and_learn(
-            workarea_path=workarea_path,
-            db_host=db_host,
-            db_port=db_port,
-            db_user=db_user,
-            db_password=password,
-            db_name=db_name,
-            pg_dir=pg_dir,
+            no_db_password=no_db_password,
+            skip_python_requirements=skip_python_requirements,
             with_load=with_load,
             with_learn=with_learn,
             admin_password=admin_password,
             show_admin_password=generated_admin_password is not None,
+            verbose=verbose,
+            from_dump=dump_path,
         )
-
         click.echo("Installation completed successfully.")
 
     except click.UsageError:
@@ -648,6 +641,238 @@ def install(
     except Exception as e:
         click.echo(f"Error installing product: {e}", err=True)
         raise click.Abort from e
+
+
+def _prepare_workarea_dir(workarea_path: Path, *, force_recreate: bool, from_dump: Path | None) -> None:
+    """Check the workarea directory can be installed into, deleting it with '--force-recreate'.
+
+    Args:
+        workarea_path: Workarea directory to install.
+        force_recreate: '--force-recreate' flag: delete an existing directory.
+        from_dump: '--from-dump' file, required to reuse a 'var/db' left by 'uninstall'.
+
+    Raises:
+        click.Abort: If the directory holds anything else than a 'var/' directory
+            left by 'uninstall', or a 'var/db' without '--from-dump'.
+
+    """
+    if not workarea_path.exists():
+        return
+    if force_recreate:
+        click.echo(f"Deleting existing workarea directory '{workarea_path}' (--force-recreate)...")
+        shutil.rmtree(workarea_path)
+        return
+    if {child.name for child in workarea_path.iterdir()} == {"var"}:
+        if (workarea_path / "var" / "db").exists() and from_dump is None:
+            click.echo(
+                f"Workarea directory '{workarea_path}' holds a database in 'var/db': restore a dump into it "
+                "with --from-dump, or delete the directory with --force-recreate. Installation cancelled.",
+                err=True,
+            )
+            raise click.Abort
+        click.echo(f"Reusing the 'var/' directory left in '{workarea_path}' by 'uninstall'.")
+        return
+    click.echo(f"Workarea directory '{workarea_path}' already exists. Installation cancelled.", err=True)
+    raise click.Abort
+
+
+def _run_install(
+    *,
+    installer_path: Path,
+    workarea_path: Path,
+    product: str,
+    version: str | None,
+    bundle: str | None,
+    provider: tuple[str, ...],
+    storage: str,
+    db_host: str | None,
+    db_port: int,
+    db_user: str,
+    db_password: str | None,
+    db_name: str,
+    no_db_password: bool,
+    skip_python_requirements: bool,
+    with_load: bool,
+    with_learn: bool,
+    admin_password: str | None,
+    show_admin_password: bool,
+    verbose: bool,
+    from_dump: Path | None,
+    convert_settings: Collection[str] = (),
+) -> None:
+    """Download the products, lay out the workarea, then create or restore the database.
+
+    Args:
+        installer_path: Installer directory to download the products into.
+        workarea_path: Workarea directory to lay out (missing, or holding only 'var/').
+        product: Top level product.
+        version: Product version, or None with a bundle.
+        bundle: Bundle descriptor, or None.
+        provider: Providers to download with (all when empty).
+        storage: Storage backend name.
+        db_host: External Postgres host, or None for the internal database.
+        db_port: Postgres port.
+        db_user: Postgres application user.
+        db_password: Postgres application password, or None for the default one.
+        db_name: Postgres database name.
+        no_db_password: Whether to generate a random database password.
+        skip_python_requirements: Whether to skip installing the products' python requirements.
+        with_load: Whether to load all the data.
+        with_learn: Whether to train ML models.
+        admin_password: Password to set on the kbot 'admin' user, or None with `from_dump`.
+        show_admin_password: Whether to display `admin_password` once set (generated password).
+        verbose: Whether to show detailed download output.
+        from_dump: Dump to restore and upgrade instead of creating an empty database.
+        convert_settings: Products whose 'conf/kbot.conf' is converted to 'conf/kbot.json'
+            once the workarea is laid out (products coming from a kbot older than 2026.01).
+
+    """
+    downloadable = build_downloadable(
+        product=product,
+        version=version,
+        bundle=bundle,
+        installer_path=installer_path,
+        provider=provider,
+        storage_backend=StorageBackendEnum(storage),
+        include_dependencies=True,
+        verbose=verbose,
+    )
+    downloadable.download(installer_path)
+
+    var_path = workarea_path / "var"
+    if var_path.is_dir():
+        # Links of the previous installation: the workarea rules lay them out again.
+        remove_installer_links(var_path, installer_path.resolve())
+    build_workarea(installer_path=installer_path, workarea_path=workarea_path).install()
+    validate_license(workarea_path)
+
+    if not skip_python_requirements:
+        install_product_python_requirements(installer_path)
+
+    if convert_settings:
+        click.echo(f"Converting the settings of {', '.join(convert_settings)} to 'conf/kbot.json'...")
+        convert_product_settings(workarea_path, installer_path.resolve(), convert_settings)
+
+    password, generated_password = resolve_db_password(db_password, no_password=no_db_password)
+
+    # A 'psql' client (from the same 3rdparty PG_DIR) is required in every
+    # mode to apply schema/upgrade files, even against an external database.
+    pg_dir = _resolve_pg_dir(installer_path)
+    prepend_thirdparty_ld_library_path(installer_path)
+
+    if from_dump is not None:
+        db = create_database(
+            db_host=db_host,
+            db_port=db_port,
+            db_user=db_user,
+            password=password,
+            db_name=db_name,
+            workarea_path=workarea_path,
+            pg_dir=pg_dir,
+            admin_password=os.environ.get("PG_ADMIN_PASSWORD", "postgres"),
+        )
+        _restore_database(db, from_dump, workarea_path)
+        if generated_password is not None:
+            click.echo(f"Generated database password for '{db_user}': {generated_password}")
+        _upgrade_database_content(installer_path, workarea_path, with_load=with_load, with_learn=with_learn)
+        return
+
+    build_database(
+        schema_paths=_build_schema_paths(installer_path),
+        db_host=db_host,
+        db_port=db_port,
+        db_user=db_user,
+        password=password,
+        db_name=db_name,
+        workarea_path=workarea_path,
+        pg_dir=pg_dir,
+        admin_password=os.environ.get("PG_ADMIN_PASSWORD", "postgres"),
+    )
+    if generated_password is not None:
+        click.echo(f"Generated database password for '{db_user}': {generated_password}")
+
+    if admin_password is None:
+        msg = "An admin password is required to install an empty database."
+        raise ValueError(msg)
+    _load_and_learn(
+        workarea_path=workarea_path,
+        db_host=db_host,
+        db_port=db_port,
+        db_user=db_user,
+        db_password=password,
+        db_name=db_name,
+        pg_dir=pg_dir,
+        with_load=with_load,
+        with_learn=with_learn,
+        admin_password=admin_password,
+        show_admin_password=show_admin_password,
+    )
+
+
+def _previous_data_dir(pg_data: Path, data_version: str | None) -> Path:
+    """Name the directory an internal database data directory is moved to before being rebuilt.
+
+    Args:
+        pg_data: Data directory ('<workarea>/var/db').
+        data_version: PostgreSQL major version that initialized it, if known.
+
+    Returns:
+        'var/db_pg<major>_<timestamp>', or 'var/db_<timestamp>' when the version is unknown.
+
+    """
+    timestamp = f"{datetime.now().astimezone():%Y%m%d_%H%M%S}"
+    if data_version is None:
+        return pg_data.with_name(f"db_{timestamp}")
+    return pg_data.with_name(f"db_pg{data_version}_{timestamp}")
+
+
+def _restore_database(db: DatabaseBackend, dump: Path, workarea_path: Path) -> None:
+    """Restore a dump into the database, setting an existing internal data directory aside.
+
+    An internal data directory may have been created by another PostgreSQL
+    major version, which the current binaries cannot start: it is kept as
+    'var/db_pg<major>_<timestamp>' and a new cluster is created.
+
+    Args:
+        db: Database backend.
+        dump: Plain SQL dump to restore.
+        workarea_path: Workarea directory holding the internal database.
+
+    """
+    pg_data = workarea_path / "var" / "db"
+    if isinstance(db, InternalDatabase) and pg_data.exists():
+        db.stop()
+        previous = _previous_data_dir(pg_data, db.data_major_version())
+        click.echo(f"Restoring the database from '{dump}' (previous data directory moved to '{previous}')...")
+        db.rebuild_from_backup(dump, previous)
+        return
+    click.echo(f"Restoring the database from '{dump}'...")
+    db.restore(dump)
+
+
+def _upgrade_database_content(installer_path: Path, workarea_path: Path, *, with_load: bool, with_learn: bool) -> None:
+    """Upgrade a restored or kept database to the installed products, then load and learn.
+
+    Args:
+        installer_path: Installer directory, found by the kbot scripts through 'KBOT_INSTALLER'.
+        workarea_path: Workarea directory holding the 'bin/' scripts.
+        with_load: Whether to run 'kbot.sh load'; otherwise only the products versions are recorded.
+        with_learn: Whether to run 'kbot.sh learn'.
+
+    """
+    # The kbot scripts ('upgrade_db.sh', 'upgrade_patch.sh', ...) find the products through it.
+    os.environ["KBOT_INSTALLER"] = str(installer_path.resolve())
+    run_workarea_script(workarea_path, "pg.sh", "start")
+    run_workarea_script(workarea_path, "redis.sh", "start")
+    run_workarea_script(workarea_path, "upgrade_db.sh")
+    run_workarea_script(workarea_path, "upgrade_patch.sh")
+    if with_load:
+        # Also refreshes the 'products' table versions, so the patches are not applied again.
+        run_kbot_command(workarea_path, "load")
+    else:
+        persist_products(workarea_path)
+    if with_learn:
+        run_kbot_command(workarea_path, "learn")
 
 
 @cli.command(name="update")
@@ -693,7 +918,7 @@ def install(
 @click.option(
     "--storage",
     type=_STORAGE_CHOICES,
-    default=StorageBackendEnum.NEXUS.value,
+    default=StorageBackendEnum.AZURE.value,
     show_default=True,
     help="Storage backend holding bundles/artifacts for '--installer'.",
 )
@@ -720,7 +945,7 @@ def update(
     installer: bool = False,
     workarea: bool = False,
     how: str = UpdatableName.INTERACTIVE.value,
-    storage: str = StorageBackendEnum.NEXUS.value,
+    storage: str = StorageBackendEnum.AZURE.value,
     skip_python_requirements: bool = False,
     verbose: bool = False,
 ) -> None:
@@ -845,7 +1070,7 @@ def update(
 @click.option(
     "--storage",
     type=_STORAGE_CHOICES,
-    default=StorageBackendEnum.NEXUS.value,
+    default=StorageBackendEnum.AZURE.value,
     show_default=True,
     help="Storage backend holding bundles/artifacts.",
 )
@@ -901,6 +1126,21 @@ def update(
     help="Train ML models after upgrading (runs 'kbot.sh learn').",
 )
 @click.option(
+    "--no-load",
+    is_flag=True,
+    default=False,
+    help="Do not run 'kbot.sh load' after the database upgrade; only the installed products versions are recorded.",
+)
+@click.option(
+    "--from-dump",
+    type=click.Path(exists=True, dir_okay=False),
+    default=None,
+    help=(
+        "Restore the database from this dump instead of backing up and upgrading the current one; "
+        "the current data directory is kept as 'var/db_pg<major>_<timestamp>'."
+    ),
+)
+@click.option(
     "--skip-python-requirements",
     is_flag=True,
     default=False,
@@ -941,7 +1181,7 @@ def upgrade(
     *,
     branch: str | None = None,
     provider: tuple[str, ...] = (),
-    storage: str = StorageBackendEnum.NEXUS.value,
+    storage: str = StorageBackendEnum.AZURE.value,
     backup_file: str | None = None,
     no_backup: bool = False,
     db_port: int = 5432,
@@ -949,6 +1189,8 @@ def upgrade(
     db_password: str | None = None,
     db_name: str = "kbot_db",
     with_learn: bool = False,
+    no_load: bool = False,
+    from_dump: str | None = None,
     skip_python_requirements: bool = False,
     force: bool = False,
     yes: bool = False,
@@ -964,8 +1206,9 @@ def upgrade(
     1. Check the installer, without modifying it: symlinked or locally built
        products (kept as they are with --force), and git working copies with
        uncommitted changes or with none of the branches below, cancel the upgrade.
-    2. Back up the database ('bin/dump_db.sh').
-    3. Stop kbot ('kbot.sh stop').
+    2. Stop kbot ('kbot.sh stop'), so that nothing writes to the database while
+       it is backed up.
+    3. Back up the database ('bin/dump_db.sh').
     4. Check out each git working copy on the first branch it has among
        '-B/--branch', 'release-<version>-dev' and its default branch (origin's
        HEAD, else 'master'), download the storage products again, and remove
@@ -977,8 +1220,26 @@ def upgrade(
        'var/db' to 'var/db_pg<old major>_<timestamp>/', create a new cluster
        and load the backup into it (not possible with --no-backup).
     7. Upgrade the database ('upgrade_db.sh', then 'upgrade_patch.sh'), then
-       'kbot.sh load' (and 'kbot.sh learn' with --with-learn).
+       'kbot.sh load' (with --no-load, only the products versions are recorded)
+       and 'kbot.sh learn' with --with-learn. With --from-dump, the database is
+       restored from that dump at step 6 instead, and step 2 is skipped.
     8. Restart kbot ('kbot.sh restart').
+
+    From a kbot installation older than 2026.01 (PostgreSQL and workarea layout
+    change), the installation is rebuilt instead, with '-p' and '-v':
+
+    \b
+    1. Stop kbot, then back up the database ('bin/dump_db.sh') into
+       '--backup-file' (default: '<installer-dir>/../backup_<timestamp>.sql'),
+       unless --from-dump.
+    2. Move '<installer-dir>' to '<installer-dir>.<old version>'.
+    3. Remove the workarea files, except 'var/' (indexed files, caches, models).
+    4. Copy the site products of the previous installer, then install '-p' at
+       '-v' (download, workarea, python requirements), converting the copied
+       sites' 'conf/kbot.conf' to the 'conf/kbot.json' kbot reads from 2026.01 on.
+    5. Restore the dump into a new database ('var/db' is kept as
+       'var/db_pg<old major>_<timestamp>'), upgrade it as in step 7 above,
+       then restart kbot.
 
     \b
     Examples:
@@ -987,11 +1248,52 @@ def upgrade(
         kbot-installer upgrade -p site-konverso -v 2026.01 -B KB-12345 --force
         kbot-installer upgrade -v 2026.01 -y
         kbot-installer upgrade -b ev-basic-2026.01.0003 --backup-file ~/backups/kbot.sql
+        kbot-installer upgrade -p site-konverso -v 2026.01 --no-load -y
 
     """
     installer_path = Path(installer_dir)
     workarea_path = Path(workarea_dir)
-    _check_upgrade_options(installer_path, product, version, bundle, backup_file, branch=branch, no_backup=no_backup)
+    dump_path = None if from_dump is None else Path(from_dump).expanduser().resolve()
+    db_password = resolve_db_password(db_password, no_password=False)[0]
+
+    installed_kbot = _installed_kbot_version(installer_path)
+    if installed_kbot and installed_kbot < KBOT_2026_01:
+        _check_kbot_workarea(workarea_path)
+        _upgrade_legacy(
+            installed_kbot,
+            installer_path,
+            workarea_path,
+            product=product,
+            version=version,
+            bundle=bundle,
+            branch=branch,
+            provider=provider,
+            storage=storage,
+            backup_file=backup_file,
+            no_backup=no_backup,
+            from_dump=dump_path,
+            db_port=db_port,
+            db_user=db_user,
+            db_password=db_password,
+            db_name=db_name,
+            with_load=not no_load,
+            with_learn=with_learn,
+            skip_python_requirements=skip_python_requirements,
+            yes=yes,
+            verbose=verbose,
+        )
+        return
+
+    _check_upgrade_options(
+        installer_path,
+        product,
+        version,
+        bundle,
+        backup_file,
+        branch=branch,
+        no_backup=no_backup,
+        from_dump=dump_path,
+    )
     _check_kbot_workarea(workarea_path)
 
     # The kbot scripts ('upgrade_db.sh', 'upgrade_patch.sh', ...) find the products through it.
@@ -1019,7 +1321,11 @@ def upgrade(
     if not yes:
         click.confirm("Continue with upgrade?", abort=True)
 
-    backup_path = _resolve_upgrade_backup_path(installer_path, backup_file, no_backup=no_backup, yes=yes)
+    backup_path = (
+        None
+        if dump_path is not None
+        else _resolve_upgrade_backup_path(installer_path, backup_file, no_backup=no_backup, yes=yes)
+    )
 
     try:
         _run_upgrade(
@@ -1029,10 +1335,12 @@ def upgrade(
             backup_path,
             db_port=db_port,
             db_user=db_user,
-            db_password=resolve_db_password(db_password, no_password=False)[0],
+            db_password=db_password,
             db_name=db_name,
             skip_python_requirements=skip_python_requirements,
+            with_load=not no_load,
             with_learn=with_learn,
+            from_dump=dump_path,
         )
     except click.UsageError:
         raise
@@ -1040,10 +1348,348 @@ def upgrade(
         raise
     except Exception as e:
         click.echo(f"Error upgrading: {e}", err=True)
-        if backup_path is not None:
-            click.echo(f"The database backup is '{backup_path}' (restore it with 'bin/restore_db.sh').", err=True)
+        if backup_path is not None or dump_path is not None:
+            click.echo(
+                f"The database backup is '{backup_path or dump_path}' (restore it with 'bin/restore_db.sh').",
+                err=True,
+            )
         raise click.Abort from e
     click.echo("Upgrade completed successfully.")
+
+
+def _installed_kbot_version(installer_path: Path) -> Version:
+    """Read the version of the kbot product installed in the installer directory.
+
+    Args:
+        installer_path: Installer directory.
+
+    Returns:
+        The 'kbot/description.xml' version, empty if there is none.
+
+    """
+    description_xml = installer_path / "kbot" / "description.xml"
+    if not description_xml.is_file():
+        return Version.empty()
+    return Product.from_xml_file(description_xml).version
+
+
+def _upgrade_legacy(
+    old: Version,
+    installer_path: Path,
+    workarea_path: Path,
+    *,
+    product: str | None,
+    version: str | None,
+    bundle: str | None,
+    branch: str | None,
+    provider: tuple[str, ...],
+    storage: str,
+    backup_file: str | None,
+    no_backup: bool,
+    from_dump: Path | None,
+    db_port: int,
+    db_user: str,
+    db_password: str,
+    db_name: str,
+    with_load: bool,
+    with_learn: bool,
+    skip_python_requirements: bool,
+    yes: bool,
+    verbose: bool,
+) -> None:
+    """Upgrade an installation older than kbot 2026.01 by installing the target version again.
+
+    PostgreSQL changes major version and the workarea layout changes in 2026.01:
+    the database is dumped, the installer is moved aside and installed again,
+    the workarea is laid out again around its 'var/', and the dump is restored
+    into a new database, then upgraded.
+
+    Args:
+        old: Installed kbot version.
+        installer_path: Installer directory, moved to '<installer>.<old version>'.
+        workarea_path: Workarea directory, cleared except 'var/'.
+        product: '-p/--product' value.
+        version: '-v/--version' value.
+        bundle: '-b/--bundle' value (refused).
+        branch: '-B/--branch' value (refused).
+        provider: Providers to download with.
+        storage: Storage backend name.
+        backup_file: '--backup-file' value.
+        no_backup: '--no-backup' flag (requires `from_dump`).
+        from_dump: Dump to restore instead of dumping the current database.
+        db_port: Postgres port.
+        db_user: Postgres user.
+        db_password: Postgres password.
+        db_name: Postgres database name.
+        with_load: Whether to run 'kbot.sh load' after the database upgrade.
+        with_learn: Whether to run 'kbot.sh learn'.
+        skip_python_requirements: Whether to skip installing the products' python requirements.
+        yes: Whether to skip the confirmation and the backup file prompt.
+        verbose: Whether to show detailed download output.
+
+    Raises:
+        click.UsageError: If the options cannot upgrade this installation.
+        click.Abort: If a step fails after the checks.
+
+    """
+    old_label = f"{old.major}.{old.minor:02d}"
+    _check_legacy_upgrade_options(
+        old_label,
+        installer_path,
+        product=product,
+        version=version,
+        bundle=bundle,
+        branch=branch,
+        backup_file=backup_file,
+        no_backup=no_backup,
+        from_dump=from_dump,
+    )
+    if product is None or version is None:  # Checked above, for the type checker.
+        return
+
+    timestamp = f"{datetime.now().astimezone():%Y%m%d_%H%M%S}"
+    dump = _resolve_legacy_dump(installer_path, workarea_path, backup_file, from_dump, yes=yes, timestamp=timestamp)
+
+    previous = installer_path.with_name(f"{installer_path.name}.{old_label}")
+    if previous.exists():
+        previous = previous.with_name(f"{previous.name}_{timestamp}")
+    click.echo(
+        f"Upgrading kbot {old_label} to {version}: '{installer_path}' is moved to '{previous}' and installed "
+        f"again, '{workarea_path}' is laid out again (its 'var/' directory is kept), and the database is "
+        f"restored from '{dump}' then upgraded."
+    )
+    if not yes:
+        click.confirm("Continue with upgrade?", abort=True)
+
+    # The kbot scripts of the previous installation ('dump_db.sh', 'kbot.sh') find the products through it.
+    os.environ["KBOT_INSTALLER"] = str(installer_path.resolve())
+    prepend_thirdparty_ld_library_path(installer_path)
+    old_db = create_database(
+        db_host=None,
+        db_port=db_port,
+        db_user=db_user,
+        password=db_password,
+        db_name=db_name,
+        workarea_path=workarea_path,
+        pg_dir=_resolve_pg_dir(installer_path),
+    )
+
+    moved = False
+    try:
+        # Stopped first: indexations or conversations writing during the dump would leave it inconsistent.
+        _stop_kbot(workarea_path)
+        if from_dump is None:
+            run_workarea_script(workarea_path, "pg.sh", "start")
+            click.echo(f"Backing up database to '{dump}'...")
+            run_workarea_script(workarea_path, "dump_db.sh", "-f", str(dump))
+        if isinstance(old_db, InternalDatabase):
+            old_db.stop()
+
+        click.echo(f"Moving '{installer_path}' to '{previous}'...")
+        installer_path.rename(previous)
+        moved = True
+
+        click.echo(f"Removing workarea files from '{workarea_path}', except 'var/'...")
+        clear_workarea(workarea_path, keep={"var"})
+
+        sites = _copy_site_products(previous, installer_path)
+        _run_install(
+            installer_path=installer_path,
+            workarea_path=workarea_path,
+            product=product,
+            version=version,
+            bundle=None,
+            provider=provider,
+            storage=storage,
+            db_host=None,
+            db_port=db_port,
+            db_user=db_user,
+            db_password=db_password,
+            db_name=db_name,
+            no_db_password=False,
+            skip_python_requirements=skip_python_requirements,
+            with_load=with_load,
+            with_learn=with_learn,
+            admin_password=None,
+            show_admin_password=False,
+            verbose=verbose,
+            from_dump=dump,
+            convert_settings=[
+                name
+                for name in sites
+                if (installer_path / name / "conf" / "kbot.conf").is_file()
+                and not (installer_path / name / "conf" / "kbot.json").exists()
+            ],
+        )
+        run_kbot_command(workarea_path, "restart")
+    except click.Abort:
+        raise
+    except Exception as e:
+        click.echo(f"Error upgrading: {e}", err=True)
+        if moved:
+            click.echo(f"The previous installer is '{previous}' and the database backup '{dump}'.", err=True)
+        else:
+            click.echo(f"The database backup is '{dump}'.", err=True)
+        raise click.Abort from e
+    click.echo("Upgrade completed successfully.")
+
+
+def _resolve_legacy_dump(
+    installer_path: Path,
+    workarea_path: Path,
+    backup_file: str | None,
+    from_dump: Path | None,
+    *,
+    yes: bool,
+    timestamp: str,
+) -> Path:
+    """Choose the dump the database is restored from when upgrading an installation older than kbot 2026.01.
+
+    Args:
+        installer_path: Installer directory, moved during the upgrade.
+        workarea_path: Workarea directory, cleared during the upgrade.
+        backup_file: '--backup-file' value.
+        from_dump: '--from-dump' file.
+        yes: '-y/--yes' flag: use the default file without asking.
+        timestamp: Timestamp of the default file name.
+
+    Returns:
+        `from_dump`, else the absolute file to back up the database into.
+
+    Raises:
+        click.UsageError: If the file is inside the installer or the workarea.
+
+    """
+    if from_dump is not None:
+        dump = from_dump
+    else:
+        default_dump = installer_path.parent / f"backup_{timestamp}.sql"
+        chosen = backup_file or (str(default_dump) if yes else click.prompt("Backup file", default=str(default_dump)))
+        dump = Path(chosen).expanduser().resolve()
+    if any(dump.is_relative_to(path.resolve()) for path in (installer_path, workarea_path)):
+        msg = f"Backup file '{dump}' must be outside '{installer_path}' and '{workarea_path}', which are moved and cleared."
+        raise click.UsageError(msg)
+    return dump
+
+
+def _stop_kbot(workarea_path: Path) -> None:
+    """Stop the kbot services, warning when 'kbot.sh stop' fails.
+
+    The upgrade goes on: 'upgrade_db.sh' itself refuses to run while core or Apache are still up,
+    and 'uninstall' stops the internal database explicitly.
+
+    Args:
+        workarea_path: Workarea directory holding 'bin/kbot.sh'.
+
+    """
+    click.echo("Stopping kbot services...")
+    try:
+        run_kbot_command(workarea_path, "stop")
+    except (RuntimeError, OSError) as e:
+        click.echo(f"Warning: {e}", err=True)
+
+
+def _check_legacy_upgrade_options(
+    old_label: str,
+    installer_path: Path,
+    *,
+    product: str | None,
+    version: str | None,
+    bundle: str | None,
+    branch: str | None,
+    backup_file: str | None,
+    no_backup: bool,
+    from_dump: Path | None,
+) -> None:
+    """Check the 'upgrade' options can upgrade an installation older than kbot 2026.01.
+
+    Args:
+        old_label: Installed kbot version, e.g. '2025.03'.
+        installer_path: Installer directory.
+        product: '-p/--product' value.
+        version: '-v/--version' value.
+        bundle: '-b/--bundle' value.
+        branch: '-B/--branch' value.
+        backup_file: '--backup-file' value.
+        no_backup: '--no-backup' flag.
+        from_dump: '--from-dump' file.
+
+    Raises:
+        click.UsageError: If an option is not supported or missing.
+
+    """
+    _check_dump_options(backup_file, no_backup=no_backup, from_dump=from_dump)
+    if bundle:
+        msg = f"'-b/--bundle' is not supported when upgrading kbot {old_label}: give '-p/--product' and '-v/--version'."
+        raise click.UsageError(msg)
+    if branch:
+        msg = f"'-B/--branch' is not supported when upgrading kbot {old_label}: every product is downloaded again."
+        raise click.UsageError(msg)
+    if not (product and version):
+        msg = f"Options '-p/--product' and '-v/--version' are required to upgrade kbot {old_label}."
+        raise click.UsageError(msg)
+    try:
+        target = Version.parse(version.removesuffix("-dev"))
+    except ValueError:
+        target = Version.empty()
+    if target < KBOT_2026_01:
+        msg = f"Upgrading kbot {old_label} requires version 2026.01 or later, not '{version}'."
+        raise click.UsageError(msg)
+    if no_backup and from_dump is None:
+        msg = (
+            f"'--no-backup' requires '--from-dump' when upgrading kbot {old_label}: "
+            "the database is restored from a dump."
+        )
+        raise click.UsageError(msg)
+    if product not in {p.name for p in InstallerService(installer_path).load_products_from_disk()}:
+        msg = f"Product '{product}' is not installed in '{installer_path}'."
+        raise click.UsageError(msg)
+
+
+def _check_dump_options(backup_file: str | None, *, no_backup: bool, from_dump: Path | None) -> None:
+    """Check '--from-dump' is not combined with the options backing up the current database.
+
+    Args:
+        backup_file: '--backup-file' value.
+        no_backup: '--no-backup' flag.
+        from_dump: '--from-dump' file.
+
+    Raises:
+        click.UsageError: If '--from-dump' is combined with '--backup-file' or '--no-backup'.
+
+    """
+    if from_dump is not None and (backup_file or no_backup):
+        msg = "Option '--from-dump' cannot be combined with '--backup-file' or '--no-backup'."
+        raise click.UsageError(msg)
+
+
+def _copy_site_products(previous_installer: Path, installer_path: Path) -> list[str]:
+    """Copy the site products of the previous installer into the new one.
+
+    Sites are local products, found in no repository: they cannot be downloaded
+    again. Symlinked ones are linked again to the same target.
+
+    Args:
+        previous_installer: Installer directory moved aside.
+        installer_path: New installer directory, created here.
+
+    Returns:
+        The names of the copied products' folders.
+
+    """
+    installer_path.mkdir(parents=True)
+    copied: list[str] = []
+    for path, product in InstallerService(previous_installer).load_product_dirs():
+        if product.type != "site":
+            continue
+        click.echo(f"Copying site product '{product.name}'...")
+        target = installer_path / path.name
+        if path.is_symlink():
+            target.symlink_to(path.readlink())
+        else:
+            shutil.copytree(path, target, symlinks=True)
+        copied.append(path.name)
+    return copied
 
 
 def _check_upgrade_options(
@@ -1055,6 +1701,7 @@ def _check_upgrade_options(
     *,
     branch: str | None,
     no_backup: bool,
+    from_dump: Path | None = None,
 ) -> None:
     """Check the 'upgrade' options select exactly one target.
 
@@ -1066,6 +1713,7 @@ def _check_upgrade_options(
         branch: '-B/--branch' value.
         backup_file: '--backup-file' value.
         no_backup: '--no-backup' flag.
+        from_dump: '--from-dump' file.
 
     Raises:
         click.UsageError: If the options are inconsistent or incomplete.
@@ -1075,6 +1723,7 @@ def _check_upgrade_options(
     if backup_file and no_backup:
         msg = "Options '--backup-file' and '--no-backup' are mutually exclusive."
         raise click.UsageError(msg)
+    _check_dump_options(backup_file, no_backup=no_backup, from_dump=from_dump)
     if branch and not version:
         msg = "Option '-B/--branch' requires '-v/--version'."
         raise click.UsageError(msg)
@@ -1145,7 +1794,9 @@ def _run_upgrade(
     db_password: str,
     db_name: str,
     skip_python_requirements: bool,
+    with_load: bool,
     with_learn: bool,
+    from_dump: Path | None,
 ) -> None:
     """Run the 'upgrade' steps once the installer has been checked.
 
@@ -1159,20 +1810,17 @@ def _run_upgrade(
         db_password: Postgres password, to rebuild the internal database.
         db_name: Postgres database name, to rebuild the internal database.
         skip_python_requirements: Whether to skip installing the products' python requirements.
+        with_load: Whether to run 'kbot.sh load' after the database upgrade.
         with_learn: Whether to run 'kbot.sh learn' after loading.
+        from_dump: Dump to restore instead of keeping (or rebuilding) the current database.
 
     """
+    # Stopped first: indexations or conversations writing during the dump would leave it inconsistent.
+    _stop_kbot(workarea_path)
     if backup_path is not None:
         run_workarea_script(workarea_path, "pg.sh", "start")
         click.echo(f"Backing up database to '{backup_path}'...")
         run_workarea_script(workarea_path, "dump_db.sh", "-f", str(backup_path))
-
-    click.echo("Stopping kbot services...")
-    try:
-        run_kbot_command(workarea_path, "stop")
-    except (RuntimeError, OSError) as e:
-        # 'upgrade_db.sh' itself refuses to run if core/apache are still up.
-        click.echo(f"Warning: {e}", err=True)
 
     outcome = upgradable.apply()
     if outcome.added:
@@ -1189,26 +1837,30 @@ def _run_upgrade(
     if not skip_python_requirements:
         install_product_python_requirements(installer_path)
 
-    _rebuild_database_on_pg_major_change(
-        installer_path,
-        workarea_path,
-        backup_path,
-        db_port=db_port,
-        db_user=db_user,
-        db_password=db_password,
-        db_name=db_name,
-    )
+    if from_dump is not None:
+        prepend_thirdparty_ld_library_path(installer_path)
+        db = create_database(
+            db_host=None,
+            db_port=db_port,
+            db_user=db_user,
+            password=db_password,
+            db_name=db_name,
+            workarea_path=workarea_path,
+            pg_dir=_resolve_pg_dir(installer_path),
+        )
+        _restore_database(db, from_dump, workarea_path)
+    else:
+        _rebuild_database_on_pg_major_change(
+            installer_path,
+            workarea_path,
+            backup_path,
+            db_port=db_port,
+            db_user=db_user,
+            db_password=db_password,
+            db_name=db_name,
+        )
 
-    run_workarea_script(workarea_path, "pg.sh", "start")
-    run_workarea_script(workarea_path, "redis.sh", "start")
-    run_workarea_script(workarea_path, "upgrade_db.sh")
-    run_workarea_script(workarea_path, "upgrade_patch.sh")
-
-    # Refreshes the 'products' table versions, so the patches are not applied again.
-    run_kbot_command(workarea_path, "load")
-    if with_learn:
-        run_kbot_command(workarea_path, "learn")
-
+    _upgrade_database_content(installer_path, workarea_path, with_load=with_load, with_learn=with_learn)
     run_kbot_command(workarea_path, "restart")
 
 
@@ -1273,7 +1925,7 @@ def _rebuild_database_on_pg_major_change(
         )
         raise RuntimeError(msg)
 
-    previous_data = pg_data.with_name(f"db_pg{data_version}_{datetime.now().astimezone():%Y%m%d_%H%M%S}")
+    previous_data = _previous_data_dir(pg_data, data_version)
     click.echo(
         f"PostgreSQL {data_version} -> {pg_version}: rebuilding the database from '{backup_path}' "
         f"(previous data directory moved to '{previous_data}')..."
@@ -1493,7 +2145,10 @@ def set_admin_password_command(
         raise click.Abort from e
 
 
-@cli.command(name="uninstall", short_help="Stop a workarea, then delete its database and directory.")
+@cli.command(
+    name="uninstall",
+    short_help="Stop a workarea and remove its files; 'var/' and the database are kept unless asked.",
+)
 @click.option(
     "-i",
     "--installer-dir",
@@ -1551,6 +2206,28 @@ def set_admin_password_command(
     ),
 )
 @click.option(
+    "--drop-db",
+    is_flag=True,
+    default=False,
+    help=(
+        "Also delete the database: the internal one ('var/db') or, with --db-host, "
+        "every object owned by --db-user in the external database."
+    ),
+)
+@click.option(
+    "--purge-var",
+    is_flag=True,
+    default=False,
+    help="Also delete 'var/' (indexed files, caches, models...), except the internal database 'var/db' (see --drop-db).",
+)
+@click.option(
+    "--all",
+    "all_",
+    is_flag=True,
+    default=False,
+    help="Delete everything, same as --drop-db --purge-var: the workarea directory itself is removed.",
+)
+@click.option(
     "-y",
     "--yes",
     is_flag=True,
@@ -1567,27 +2244,37 @@ def uninstall(
     db_password: str | None = None,
     db_name: str = "kbot_db",
     backup_file: str | None = None,
+    drop_db: bool = False,
+    purge_var: bool = False,
+    all_: bool = False,
     yes: bool = False,
 ) -> None:
-    """Uninstall a kbot workarea: stop its services, then delete its database and directory.
+    """Uninstall a kbot workarea: stop its services, then remove its files.
 
-    Mirrors the legacy 'uninstall.sh': dumps the database into
-    '--backup-file' (only when given), runs 'bin/kbot.sh stop',
-    then deletes the database (the internal cluster under the workarea, or,
+    Runs 'bin/kbot.sh stop', then dumps the database into '--backup-file'
+    (only when given). By default, the workarea files are removed except
+    'var/' (indexed files, caches, models and the internal database 'var/db',
+    whose server is stopped), so that a new installation can reuse them
+    ('install --from-dump'). The options can be combined:
+    '--drop-db' also deletes the database (the internal cluster 'var/db', or,
     with '--db-host', every object owned by '--db-user' in the external
-    database), and finally removes the workarea directory. Nothing is removed
-    if the backup fails.
+    database), '--purge-var' also deletes 'var/' except 'var/db', and '--all'
+    (both) removes the workarea directory itself, like the legacy
+    'uninstall.sh'. Nothing is removed if the backup fails.
 
     \b
     Examples:
         kbot-installer uninstall -w ~/dev/work
-        kbot-installer uninstall -w ~/dev/work --backup-file ~
-        kbot-installer uninstall -w ~/dev/work --backup-file ~/backups/kbot.sql
-        kbot-installer uninstall -w ~/dev/work --db-host db.example.com --db-password secret -y
+        kbot-installer uninstall -w ~/dev/work --drop-db --backup-file ~
+        kbot-installer uninstall -w ~/dev/work --all --backup-file ~/backups/kbot.sql
+        kbot-installer uninstall -w ~/dev/work --db-host db.example.com --db-password secret --drop-db -y
 
     """
     installer_path = Path(installer_dir)
     workarea_path = Path(workarea_dir)
+    drop_db = drop_db or all_
+    purge_var = purge_var or all_
+    whole = drop_db and purge_var
 
     _check_kbot_workarea(workarea_path)
 
@@ -1597,12 +2284,7 @@ def uninstall(
         db_description = f"all objects owned by '{db_user}' in the external database '{db_name}' on '{db_host}'"
     else:
         db_description = f"the internal database under '{workarea_path / 'var' / 'db'}'"
-    click.echo(f"About to remove the workarea '{workarea_path}' entirely, including all its configuration files,")
-    click.echo(f"and {db_description}.")
-    if backup_path is None:
-        click.echo("The database will NOT be backed up (use --backup-file to keep a dump).")
-    else:
-        click.echo(f"The database will first be backed up to '{backup_path}'.")
+    _announce_uninstall(workarea_path, db_description, backup_path, drop_db=drop_db, purge_var=purge_var)
     if not yes:
         click.confirm("Continue with uninstallation?", abort=True)
 
@@ -1621,29 +2303,80 @@ def uninstall(
             pg_dir=pg_dir,
         )
 
-        # Back up first, while kbot (and its database) may still be running.
+        # Stopped first: indexations or conversations writing during the dump would leave it inconsistent.
+        _stop_kbot(workarea_path)
         if backup_path is not None:
             click.echo(f"Backing up database to '{backup_path}'...")
             if not db.backup(backup_path):
                 click.echo("Warning: no database found, nothing to back up.", err=True)
 
-        click.echo("Stopping kbot services...")
-        try:
-            run_kbot_command(workarea_path, "stop")
-        except (RuntimeError, OSError) as e:
-            # Like 'uninstall.sh', keep going: the database is stopped explicitly below.
-            click.echo(f"Warning: {e}", err=True)
+        if drop_db:
+            click.echo("Removing database...")
+            db.destroy()
+        elif isinstance(db, InternalDatabase):
+            click.echo("Stopping the internal database...")
+            db.stop()
 
-        click.echo("Removing database...")
-        db.destroy()
-
-        click.echo(f"Removing workarea directory '{workarea_path}'...")
-        shutil.rmtree(workarea_path)
+        _remove_workarea_files(workarea_path, whole=whole, purge_var=purge_var)
         click.echo("Uninstallation completed successfully.")
 
     except Exception as e:
         click.echo(f"Error uninstalling workarea: {e}", err=True)
         raise click.Abort from e
+
+
+def _announce_uninstall(
+    workarea_path: Path,
+    db_description: str,
+    backup_path: Path | None,
+    *,
+    drop_db: bool,
+    purge_var: bool,
+) -> None:
+    """Show what 'uninstall' removes and keeps.
+
+    Args:
+        workarea_path: Workarea about to be uninstalled.
+        db_description: Description of the database.
+        backup_path: File the database is backed up into, or None.
+        drop_db: Whether the database is removed.
+        purge_var: Whether 'var/' is removed (except 'var/db').
+
+    """
+    click.echo(f"About to uninstall the workarea '{workarea_path}':")
+    click.echo("  - stop its services;")
+    if drop_db and purge_var:
+        click.echo("  - remove the workarea directory entirely, including all its configuration files;")
+    elif purge_var:
+        click.echo("  - remove its files, 'var/' included, except the internal database 'var/db';")
+    else:
+        click.echo("  - remove its files, except 'var/' (indexed files, caches, models, internal database);")
+    click.echo(f"  - {'remove' if drop_db else 'keep'} {db_description}.")
+    if backup_path is None:
+        click.echo("The database will NOT be backed up (use --backup-file to keep a dump).")
+    else:
+        click.echo(f"The database will first be backed up to '{backup_path}'.")
+
+
+def _remove_workarea_files(workarea_path: Path, *, whole: bool, purge_var: bool) -> None:
+    """Remove the workarea directory, or its files except 'var/' (or except 'var/db' with `purge_var`).
+
+    Args:
+        workarea_path: Workarea directory.
+        whole: Whether to remove the directory itself.
+        purge_var: Whether to also remove 'var/', except 'var/db'.
+
+    """
+    if whole:
+        click.echo(f"Removing workarea directory '{workarea_path}'...")
+        shutil.rmtree(workarea_path)
+        return
+    click.echo(f"Removing workarea files from '{workarea_path}', except 'var/'...")
+    clear_workarea(workarea_path, keep={"var"})
+    var_path = workarea_path / "var"
+    if purge_var and var_path.is_dir():
+        click.echo(f"Removing '{var_path}', except 'var/db'...")
+        clear_workarea(var_path, keep={"db"})
 
 
 @cli.command(name="list")

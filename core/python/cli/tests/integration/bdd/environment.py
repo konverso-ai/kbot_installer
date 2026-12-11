@@ -63,6 +63,7 @@ class Environment:
         self.db = FakeDb(events=self.events, sanitize=self.sanitize)
         for match in (
             "python.sh -m utils.License",
+            "python.sh -c",
             "pip3.sh install",
             "kbot.sh stop",
             "kbot.sh restart",

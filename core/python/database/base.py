@@ -52,6 +52,9 @@ class DatabaseBackend(Protocol):
     def destroy(self) -> None:
         """Irreversibly delete the database data."""
 
+    def restore(self, path: Path) -> None:
+        """Replace the database content with a SQL dump ('dump_db.sh', 'uninstall --backup-file')."""
+
 
 class InternalDbSettings(DbSettings):
     """Settings for a self-managed PostgreSQL instance owned by the installer."""
