@@ -6,6 +6,7 @@ urllib.parse are not imported elsewhere (ruff TID251).
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, cast
 from urllib.parse import parse_qsl, unquote, urlencode
 
@@ -16,6 +17,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
 QueryValue = str | int | float
+# Leading `scheme:` (RFC 3986), except `host:port` where only digits follow the colon.
+_LEADING_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:(?!\d+(?:[/?#]|$))")
 REDACTED = "REDACTED"
 SECRET_QUERY_PARAMS = frozenset(
     {"access_token", "api_key", "apikey", "client_secret", "key", "password", "secret", "sig", "token"}
@@ -36,12 +39,12 @@ class Url:
 
         Args:
             value: URL to parse.
-            default_scheme: Scheme to add when `value` has none; a scheme-less value is then read as a host
-                (`"h.com"` gives `https://h.com` instead of the path `h.com`).
+            default_scheme: Scheme to add when `value` does not start with one; a scheme-less value is then
+                read as a host (`"h.com"` gives `https://h.com` instead of the path `h.com`), `host:port` included.
 
         """
         text = str(value)
-        if default_scheme and "://" not in text and not text.startswith("/"):
+        if default_scheme and not text.startswith("/") and not _LEADING_SCHEME.match(text):
             text = f"//{text}"
         parsed = furl(text)
         if default_scheme and not parsed.scheme:

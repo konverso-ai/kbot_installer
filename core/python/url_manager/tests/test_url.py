@@ -14,11 +14,19 @@ from utils.utils_for_unit_tests import compare
         ("localhost:8081", "http", "http://localhost:8081"),
         ("//h.com/x", "https", "https://h.com/x"),
         ("http://h.com", "https", "http://h.com"),
+        ("h.com:8443/x", "https", "https://h.com:8443/x"),
+        ("mailto:user@h.com", "https", "mailto:user@h.com"),
     ],
 )
 def test_init_valid_parses_with_default_scheme(value: str, default_scheme: str | None, expected: str) -> None:
     """Test a scheme-less value becomes a host when a default scheme is given, and an existing scheme is kept."""
     assert compare("eq", str(Url(value, default_scheme=default_scheme)), expected)
+
+
+def test_init_valid_default_scheme_ignores_scheme_inside_query() -> None:
+    """Test a `://` later in the value does not count as a scheme: the value is still read as a host."""
+    url = Url("example.com/path?next=https://other.com", default_scheme="https")
+    assert compare("eq", url.host, "example.com")
 
 
 def test_init_valid_without_default_scheme_reads_scheme_less_value_as_path() -> None:
