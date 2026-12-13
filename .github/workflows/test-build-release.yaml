@@ -121,6 +121,14 @@ jobs:
       - name: Install Dependencies
         run: uv sync --all-groups --locked --no-editable
 
+      - name: Test ratchet (pending list, coverage floor)
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: uv run --no-sync python -m kbot_testing.ratchet --base "origin/$BASE_REF"
+
+      - name: Run unit tests
+        run: make test UV_RUN="uv run --no-sync"
+
       - name: Run tox
         run: uvx tox
 

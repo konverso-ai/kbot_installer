@@ -219,23 +219,40 @@ class KbotLogger(logging.Logger):
             return
         self.__filters.pop(name, None)
 
-    def build_handler(self, level: int, _path: str | None = None) -> None:
+    def addPackage(self, name: str, level: int) -> None:  # noqa: N802 - camelCase alias kept for the kbot callers
+        """Alias of :meth:`add_package`, spelled the way kbot callers use it."""
+        self.add_package(name, level)
+
+    def remPackage(self, name: str) -> None:  # noqa: N802 - camelCase alias kept for the kbot callers
+        """Alias of :meth:`rem_package`, spelled the way kbot callers use it."""
+        self.rem_package(name)
+
+    def build_handler(self, _level: int, _path: str | None = None) -> None:
         """Build handlers according the entry point.
 
         GetProducts generates a side effect, the logs are deactivated
         if the code is launched from there.
 
-        If RunBot, we use two handlers
+        If RunBot (RunBot.py or its kbot-run console script) or uvicorn (the
+        ASGI REST process), we use two handlers
             one for kbot with 10 backup files
             one for datadog with 1 backup file
+        uvicorn's own server and access loggers then write to the same files.
 
-        In any other cases a simple streamer is done
+        Any process but RunBot also logs to stdout (docker logs for kbot-run
+        and uvicorn). RunBot does not: bin/core.sh already redirects its
+        stdout to the same log file.
+
+        Handlers carry no level: filtering is done per package by
+        :meth:`isEnabledFor`, so a package override more verbose than the
+        global level (``debug add <pkg> <level>``) still reaches the output.
         """
-        if Path(sys.argv[0]).name.startswith("GetProduct"):
+        script = Path(sys.argv[0]).name
+        if script.startswith("GetProduct"):
             self.addHandler(logging.NullHandler())
             return
 
-        if Path(sys.argv[0]).name.startswith("RunBot"):
+        if script.startswith(("RunBot", "kbot-run", "uvicorn")):
             instance_name = _instance_name()
             datadog_handler = RotatingFileHandler(
                 Path(os.environ["KBOT_HOME"]) / "logs" / f"{instance_name}.json",
@@ -243,7 +260,6 @@ class KbotLogger(logging.Logger):
                 backupCount=1,
             )
             datadog_handler.setFormatter(DataDogFormatter())
-            datadog_handler.setLevel(level)
             self.addHandler(datadog_handler)
 
             kbot_handler = RotatingFileHandler(
@@ -252,14 +268,17 @@ class KbotLogger(logging.Logger):
                 backupCount=10,
             )
             kbot_handler.setFormatter(KbotFormatter())
-            kbot_handler.setLevel(level)
             self.addHandler(kbot_handler)
-            return
 
-        handler = logging.StreamHandler(sys.stdout)
-        handler.setFormatter(KbotFormatter())
-        handler.setLevel(level)
-        self.addHandler(handler)
+            # Before the stdout handler: uvicorn already prints its own records to docker logs
+            for name in ("uvicorn", "uvicorn.access"):
+                logging.getLogger(name).addHandler(datadog_handler)
+                logging.getLogger(name).addHandler(kbot_handler)
+
+        if not script.startswith("RunBot"):
+            handler = logging.StreamHandler(sys.stdout)
+            handler.setFormatter(KbotFormatter())
+            self.addHandler(handler)
 
     def buildHandler(self, level: int, path: str | None = None) -> None:  # noqa: N802 - camelCase alias kept for the kbot callers
         """Alias of :meth:`build_handler`, spelled the way kbot calls it."""
@@ -277,7 +296,7 @@ def _instance_name() -> str:
         kprocess = importlib.import_module("kprocess")
     except ImportError:
         return Path(sys.argv[0]).stem.lower()
-    return cast("str", kprocess.instance_name)
+    return cast("str", kprocess.get_instance_name())
 
 
 class KbotLogEntry:
@@ -383,9 +402,7 @@ class KbotPackageLogger:
         # Log messages are NOT DESIGNED TO BE EXCLUDED
         # Not checking for the isEnabledFor
 
-        level = level or error.level
-        message = message or error.message
-        self._log(level, message, *args, exc_info=exc_info, **kwargs)
+        self._log(level or error.level, message or error.message, *args, exc_info=exc_info, **kwargs)
 
     def log_and_raise(
         self,
@@ -464,6 +481,9 @@ class KbotFormatter(logging.Formatter):
     @override
     def format(self, record: logging.LogRecord) -> str:
         record.kmodule = _derive_kmodule(record)
+        # Records from non-kbot loggers (uvicorn) carry no package
+        if not hasattr(record, "package"):
+            record.package = record.name
         return super().format(record)
 
 
@@ -512,11 +532,8 @@ mylogger = logger.get_package_logger("utils")
 
 
 def update_level(new_level: int) -> None:
-    """Update level for logging."""
-    new_value = levels[normalize_level(new_level)]
-    logger.setLevel(new_value)
-    for h in log.handlers[:]:
-        h.setLevel(new_value)
+    """Update the global ('all') logging level; per-package overrides are kept."""
+    logger.setLevel(levels[normalize_level(new_level)])
 
 
 _ADD_COMMAND_TOKEN_COUNT = 2
@@ -582,6 +599,11 @@ def update_supported_packages(cmd: str) -> None:
     mode, packages, level = parsed
     for package in packages:
         _apply_debug_command(mode, package, level)
+
+
+def NormalizeLevel(level: int) -> int:  # noqa: N802 - camelCase alias kept for the kbot callers
+    """Alias of :func:`normalize_level`, spelled the way kbot callers use it."""
+    return normalize_level(level)
 
 
 def UpdateLevel(new_level: int) -> None:  # noqa: N802 - camelCase alias kept for the kbot callers

@@ -1,6 +1,6 @@
 ---
-description: Run the pytest suite (optionally scoped to a package)
-argument-hint: "[PKG=package_name]"
+description: Run the unit tests and the per-module coverage gate (optionally scoped with PYTEST_ARGS)
+argument-hint: "[PYTEST_ARGS='<path or pytest options>']"
 ---
 
 Lance `make test $ARGUMENTS`. Si tous les tests passent, dis juste que tout passe avec une coche verte.

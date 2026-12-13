@@ -445,7 +445,7 @@ def needs_update(dest_path: Path, source_path: Path) -> bool:
 
     try:
         current_target = dest_path.readlink()
-        expected_target = source_path.relative_to(dest_path.parent)
+        expected_target = Path(os.path.relpath(source_path, dest_path.parent))
 
     except OSError:
         return True

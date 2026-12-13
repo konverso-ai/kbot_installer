@@ -26,6 +26,10 @@ All actual Python source lives under `core/python/` (this is the package root â€
 `errors/base.py` holds `ErrorCode`, and each code has its own lowercase module (`errors/kb0002.py` â†’ `KB0002`,
 imported as `from errors.kb0002 import KB0002`); kbot adds `errors/factory.py` and its own codes.
 
+`service` is a namespace package shared with kbot (no `service/__init__.py`, in either repo). Import its modules
+directly (`from service.nexus_service import NexusService`). kbot adds `service/base.py`, `service/factory.py` and one
+`<name>_service.py` per Konverso microservice, so never add a module with one of these names here.
+
 `security` is likewise a namespace package shared with kbot (no `security/__init__.py`, in either repo).
 `security/vault/` holds the secret vaults: implementations (`{name}_vault.py`), `factory.py`, and
 `registry.py`, kbot's `VaultRegistry` (a singleton): `get(name, **kwargs)` builds the vault of a kbot vault name used in
@@ -44,10 +48,11 @@ make format              # ruff format .
 make lint                # ruff check . (no fixes)
 make lint-fix            # ruff check --fix .
 make check                # format then lint
-make test                # uv run python -m pytest -v (bytecode cached in /tmp/.pycache)
-make test PKG=auth        # scope to one package, e.g. auth, backend, database, installable, workarea
-make test PKG=auth/http_auth   # scope to a subpackage
-make test-cov [PKG=...]   # same as test but with coverage (html + terminal)
+make test                # unit tests: pytest -n logical, random order, strict checks (no coverage)
+make coverage            # the same with coverage, then the 90% per-module gate (Coverage workflow, on demand)
+make test PYTEST_ARGS="core/python/auth --randomly-seed=1"   # scope or replay an order
+make test UV_RUN="uv run --no-sync"   # keep a venv you overlaid locally (no re-sync on uv.lock)
+make test-integration    # tests under tests/integration/ (marker integration), serially
 make clean                # remove __pycache__, .pytest_cache, .coverage, htmlcov, .ruff_cache
 ```
 
@@ -57,15 +62,15 @@ Run a single test directly with pytest (pythonpath is already configured via `py
 uv run python -m pytest core/python/database/tests/test_factory.py::test_add_db_internal -v
 ```
 
-`tox` runs the full matrix (py310 and py312, each with `deps`/`lint`/`typecheck`/`test` envs) using
+`tox` runs the full matrix (py314, with `deps`/`lint`/`typecheck`/`test` envs) using
 locked `uv` environments:
 
 ```bash
 uvx tox                       # everything
-uvx tox -e py312-test         # just the py312 test env
-uvx tox -e py312-typecheck    # ty check core/python
-uvx tox -e py312-lint         # ruff check + pylint --errors-only core/python
-uvx tox -e py312-deps         # deptry . (unused/missing dependency check)
+uvx tox -e py314-test         # just the test env
+uvx tox -e py314-typecheck    # ty check core/python
+uvx tox -e py314-lint         # ruff check + pylint --errors-only core/python
+uvx tox -e py314-deps         # deptry . (unused/missing dependency check)
 ```
 
 Type checking uses `ty` (see `[tool.ty]` in `pyproject.toml`); linting is `ruff check` (rules:
@@ -200,14 +205,26 @@ package alongside it.
 
 ### Tests
 
-Tests live in a `tests/` subpackage next to the code they cover (e.g. `database/tests/`,
-`updatable/tests/`), mirroring the module being tested (`test_{module}.py`). A separate
-`core/python/installer_tests/` covers `installer_support`. Coverage config lives in `.coveragerc`
-(data file written to `/tmp/.coverage`, html to `/tmp/htmlcov`) and is loaded explicitly via
-`pytest.ini`'s `addopts = --cov-config=.coveragerc` since `coverage.py` does not read `pytest.ini`.
-`core/python/conftest.py` applies session-wide to every test: `os.fsync` is a no-op and
-`GIT_CONFIG_GLOBAL`/`GIT_CONFIG_NOSYSTEM` hide the user/system gitconfig (speed + isolation for
-dulwich-backed tests); tests must not rely on `~/.gitconfig` or on real fsync calls.
+Same rules as kbot `AGENTS.md` -> Testing & QA (one module per unit test file, one assertion per
+test, `test_<target>_<valid|invalid>_<behavior>` names, documented fixtures, no real I/O in unit
+tests, 90% line coverage per module credited by its own test file). This repository keeps
+`pytest-mock` (`mocker`) for mocks.
+
+The rules are enforced by `kbot_testing` (shipped in this wheel and loaded by the root `conftest.py`
+of every Konverso repository): `kbot_testing.plugin` (collection errors for rule violations,
+`ForbiddenSideEffect` on network/database/sub-process use in unit tests, `os.environ` restored after
+each test, parent-product guard, `import_isolated` fixture), `python -m kbot_testing.coverage_gate`
+(run by `make coverage`, on demand in the Coverage workflow) and `python -m kbot_testing.ratchet --base origin/<base>` (CI). Modules and
+test files listed in `.pending-tests.txt` are not yet compliant and are exempt; the list may only
+shrink, and `fail_under` in `[tool.coverage.report]` of `pyproject.toml` may only rise.
+
+A unit test of `<D>/<stem>.py` lives in `<D>/tests/test_<stem>.py`; integration tests live in
+`<D>/tests/integration/`.
+Coverage config lives in `pyproject.toml` (`[tool.coverage.*]`, C tracer: the `sysmon` core
+breaks per-test contexts). `core/python/conftest.py` applies session-wide to every test:
+`os.fsync` is a no-op and `GIT_CONFIG_GLOBAL`/`GIT_CONFIG_NOSYSTEM` hide the user/system gitconfig
+(speed + isolation for dulwich-backed tests); tests must not rely on `~/.gitconfig` or on real
+fsync calls.
 
 ## Docstrings
 

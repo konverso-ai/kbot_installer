@@ -1,119 +1,143 @@
 """Tests for the downloadable factory module."""
 
+from __future__ import annotations
+
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 import pytest
 
-from downloadable.base import DownloadableBase
 from downloadable.factory import add_downloadable, build_downloadable
 from storage.base import StorageBackendEnum
+from utils.product.build import Build
+from utils.product.product import Product
+from utils.utils_for_unit_tests import compare
 
 
-class TestAddDownloadable:
-    """Test cases for add_downloadable function."""
-
-    def test_add_downloadable_delegates_to_factory(self) -> None:
-        """add_downloadable should delegate to factory_method with the package name."""
-        with patch("downloadable.factory.factory_method") as mock_factory_method:
-            mock_downloadable = MagicMock(spec=DownloadableBase)
-            mock_factory_method.return_value = mock_downloadable
-
-            result = add_downloadable("product", foo="bar")
-
-            mock_factory_method.assert_called_once_with(
-                name="product",
-                package="downloadable",
-                foo="bar",
-            )
-            assert result is mock_downloadable
+def _call_build(tmp_path: Path, **overrides: object) -> object:
+    arguments = {
+        "product": "jira",
+        "version": "2025.03-dev",
+        "bundle": None,
+        "installer_path": tmp_path,
+        "storage_backend": StorageBackendEnum.NEXUS,
+        "include_dependencies": False,
+    }
+    return build_downloadable(**{**arguments, **overrides})
 
 
-class TestBuildDownloadable:
-    """Test cases for build_downloadable function."""
+def test_adddownloadable_valid_delegates_to_factory_method(mocker) -> None:
+    """add_downloadable forwards name, package and kwargs to factory_method."""
+    mock_factory_method = mocker.patch("downloadable.factory.factory_method", autospec=True)
 
-    def test_build_downloadable_bundle_mode_returns_bundle_downloadable(
-        self, tmp_path: Path
-    ) -> None:
-        """When bundle is set, a BundleDownloadable is returned, wired with storage/name/dir."""
-        with patch("downloadable.factory.BundleDownloadable") as mock_bundle_cls:
-            mock_bundle = MagicMock(spec=DownloadableBase)
-            mock_bundle_cls.return_value = mock_bundle
+    add_downloadable("product", foo="bar")
 
-            result = build_downloadable(
-                product="kbot",
-                version=None,
-                bundle="ev-basic-2025.03.0016",
-                installer_path=tmp_path,
-                storage_backend=StorageBackendEnum.NEXUS,
-                include_dependencies=True,
-                verbose=True,
-            )
+    mock_factory_method.assert_called_once_with(name="product", package="downloadable", foo="bar")
 
-            mock_bundle_cls.assert_called_once_with(
-                storage_name=StorageBackendEnum.NEXUS,
-                name="ev-basic-2025.03.0016",
-                installer_dir=tmp_path,
-                verbose=True,
-            )
-            assert result is mock_bundle
 
-    def test_build_downloadable_product_mode_requires_version(self, tmp_path: Path) -> None:
-        """Without a bundle, a missing version raises ValueError."""
-        with pytest.raises(ValueError, match="version"):
-            build_downloadable(
-                product="jira",
-                version=None,
-                bundle=None,
-                installer_path=tmp_path,
-                storage_backend=StorageBackendEnum.NEXUS,
-                include_dependencies=True,
-            )
+def test_adddownloadable_valid_returns_factory_result(mocker) -> None:
+    """add_downloadable returns what factory_method built."""
+    mock_factory_method = mocker.patch("downloadable.factory.factory_method", autospec=True)
 
-    def test_build_downloadable_product_mode_uses_default_providers(self, tmp_path: Path) -> None:
-        """With no explicit provider, the default storage/github/bitbucket order is used."""
-        with (
-            patch("downloadable.factory.add_selector_provider") as mock_selector,
-            patch("downloadable.factory.ProductDownloadable") as mock_product_cls,
-        ):
-            mock_product = MagicMock(spec=DownloadableBase)
-            mock_product_cls.return_value = mock_product
+    assert compare("is", add_downloadable("product"), mock_factory_method.return_value)
 
-            result = build_downloadable(
-                product="jira",
-                version="2025.03-dev",
-                bundle=None,
-                installer_path=tmp_path,
-                storage_backend=StorageBackendEnum.NEXUS,
-                include_dependencies=False,
-            )
 
-            mock_selector.assert_called_once_with(
-                provider_names=["storage", "github", "bitbucket"],
-                storage_backend=StorageBackendEnum.NEXUS,
-            )
-            _, kwargs = mock_product_cls.call_args
-            assert kwargs["product"].name == "jira"
-            assert kwargs["include_dependencies"] is False
-            assert result is mock_product
+def test_builddownloadable_valid_bundle_mode_wires_bundle_downloadable(mocker, tmp_path: Path) -> None:
+    """With a bundle, BundleDownloadable receives storage, name, directory and verbosity."""
+    mock_bundle_cls = mocker.patch("downloadable.factory.BundleDownloadable", autospec=True)
 
-    def test_build_downloadable_product_mode_uses_explicit_providers(self, tmp_path: Path) -> None:
-        """Explicitly requested providers are forwarded to the selector, in order."""
-        with (
-            patch("downloadable.factory.add_selector_provider") as mock_selector,
-            patch("downloadable.factory.ProductDownloadable"),
-        ):
-            build_downloadable(
-                product="jira",
-                version="2025.03-dev",
-                bundle=None,
-                installer_path=tmp_path,
-                provider=("github", "bitbucket"),
-                storage_backend=StorageBackendEnum.NEXUS,
-                include_dependencies=True,
-            )
+    _call_build(
+        tmp_path,
+        product="kbot",
+        version=None,
+        bundle="ev-basic-2025.03.0016",
+        storage_backend=StorageBackendEnum.NEXUS,
+        verbose=True,
+    )
 
-            mock_selector.assert_called_once_with(
-                provider_names=["github", "bitbucket"],
-                storage_backend=StorageBackendEnum.NEXUS,
-            )
+    mock_bundle_cls.assert_called_once_with(
+        storage_name=StorageBackendEnum.NEXUS,
+        name="ev-basic-2025.03.0016",
+        installer_dir=tmp_path,
+        verbose=True,
+    )
+
+
+def test_builddownloadable_valid_bundle_mode_returns_bundle_downloadable(mocker, tmp_path: Path) -> None:
+    """With a bundle, the BundleDownloadable instance is returned."""
+    mock_bundle_cls = mocker.patch("downloadable.factory.BundleDownloadable", autospec=True)
+
+    assert compare("is", _call_build(tmp_path, bundle="ev-basic"), mock_bundle_cls.return_value)
+
+
+def test_builddownloadable_invalid_product_mode_requires_version(tmp_path: Path) -> None:
+    """Without a bundle, a missing version raises ValueError."""
+    with pytest.raises(ValueError, match="version"):
+        _call_build(tmp_path, version=None)
+
+
+@pytest.mark.parametrize(
+    ("provider", "expected"),
+    [
+        pytest.param((), ["storage", "github", "bitbucket"], id="default-order"),
+        pytest.param(("github", "bitbucket"), ["github", "bitbucket"], id="explicit-order"),
+    ],
+)
+def test_builddownloadable_valid_product_mode_selects_providers(
+    tmp_path: Path,
+    mock_add_selector_provider,
+    mock_factory_product_downloadable,  # noqa: ARG001
+    mock_factory_installation_table,  # noqa: ARG001
+    stub_version_to_branch,  # noqa: ARG001
+    provider: tuple[str, ...],
+    expected: list[str],
+) -> None:
+    """The requested providers, or the default order, are handed to the selector."""
+    _call_build(tmp_path, provider=provider)
+
+    mock_add_selector_provider.assert_called_once_with(
+        provider_names=expected, storage_backend=StorageBackendEnum.NEXUS
+    )
+
+
+@pytest.mark.parametrize("include_dependencies", [True, False])
+def test_builddownloadable_valid_product_mode_wires_product_downloadable(
+    tmp_path: Path,
+    mock_add_selector_provider,
+    mock_factory_product_downloadable,
+    mock_factory_installation_table,
+    stub_version_to_branch,  # noqa: ARG001
+    include_dependencies: bool,
+) -> None:
+    """The product, selector provider, table and dependency flag reach ProductDownloadable."""
+    _call_build(tmp_path, include_dependencies=include_dependencies, verbose=True)
+
+    mock_factory_product_downloadable.assert_called_once_with(
+        product=Product(name="jira", build=Build(branch="stub-branch")),
+        provider=mock_add_selector_provider.return_value,
+        table=mock_factory_installation_table.return_value,
+        include_dependencies=include_dependencies,
+    )
+
+
+def test_builddownloadable_valid_product_mode_forwards_verbose_to_table(
+    tmp_path: Path,
+    mock_add_selector_provider,  # noqa: ARG001
+    mock_factory_product_downloadable,  # noqa: ARG001
+    mock_factory_installation_table,
+    stub_version_to_branch,  # noqa: ARG001
+) -> None:
+    """The verbose flag configures the installation table."""
+    _call_build(tmp_path, verbose=True)
+
+    mock_factory_installation_table.assert_called_once_with(verbose=True)
+
+
+def test_builddownloadable_valid_product_mode_returns_product_downloadable(
+    tmp_path: Path,
+    mock_add_selector_provider,  # noqa: ARG001
+    mock_factory_product_downloadable,
+    mock_factory_installation_table,  # noqa: ARG001
+    stub_version_to_branch,  # noqa: ARG001
+) -> None:
+    """Without a bundle, the ProductDownloadable instance is returned."""
+    assert compare("is", _call_build(tmp_path), mock_factory_product_downloadable.return_value)

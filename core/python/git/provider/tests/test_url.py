@@ -1,111 +1,55 @@
-"""Tests for git.provider.url module."""
+"""Tests for the url module."""
 
 import pytest
 
 from auth.ssh.ssh_auth import SshAuth
 from git.provider.url import build_git_url
+from utils.utils_for_unit_tests import compare
+
+_HTTPS_TEMPLATE = "https://{name}.example.com/{account_name}/{repository_name}.git"
 
 
-class FakeHttpAuth:
-    """Minimal stand-in for an HTTPS-style auth object (not SshAuth)."""
-
-
-def test_build_https_url_with_no_auth() -> None:
+def test_build_git_url_valid_https_without_auth() -> None:
     """It builds an HTTPS URL when auth is None."""
     url = build_git_url(
         name="github",
         account_name="acme",
         repository_name="repo",
-        base_url="https://{name}.example.com/{account_name}/{repository_name}.git",
+        base_url=_HTTPS_TEMPLATE,
         ssh_host="github.example.com",
         auth=None,
     )
+    assert compare("eq", url, "https://github.example.com/acme/repo.git")
 
-    assert url == "https://github.example.com/acme/repo.git"
 
-
-def test_build_https_url_with_non_ssh_auth() -> None:
+def test_build_git_url_valid_https_with_non_ssh_auth() -> None:
     """It builds an HTTPS URL when auth is not an SshAuth instance."""
     url = build_git_url(
         name="bitbucket",
         account_name="acme",
         repository_name="repo",
-        base_url="https://{name}.example.com/{account_name}/{repository_name}.git",
+        base_url=_HTTPS_TEMPLATE,
         ssh_host="bitbucket.example.com",
-        auth=FakeHttpAuth(),
+        auth=object(),
     )
+    assert compare("eq", url, "https://bitbucket.example.com/acme/repo.git")
 
-    assert url == "https://bitbucket.example.com/acme/repo.git"
 
-
-def test_build_ssh_url_with_ssh_auth() -> None:
-    """It builds an SSH URL when auth is an SshAuth instance."""
+@pytest.mark.parametrize("base_url", [_HTTPS_TEMPLATE, ""], ids=["with_base_url", "without_base_url"])
+def test_build_git_url_valid_ssh_with_ssh_auth(mocker, base_url: str) -> None:
+    """It builds an SSH URL for SshAuth and does not need base_url."""
     url = build_git_url(
         name="github",
         account_name="acme",
         repository_name="repo",
-        base_url="https://{name}.example.com/{account_name}/{repository_name}.git",
+        base_url=base_url,
         ssh_host="github.example.com",
-        auth=SshAuth(),
+        auth=mocker.create_autospec(SshAuth, spec_set=True, instance=True),
     )
-
-    assert url == "git@github.example.com:acme/repo.git"
-
-
-def test_build_ssh_url_ignores_missing_base_url() -> None:
-    """It does not require base_url when authenticating over SSH."""
-    url = build_git_url(
-        name="github",
-        account_name="acme",
-        repository_name="repo",
-        base_url="",
-        ssh_host="github.example.com",
-        auth=SshAuth(),
-    )
-
-    assert url == "git@github.example.com:acme/repo.git"
+    assert compare("eq", url, "git@github.example.com:acme/repo.git")
 
 
-def test_missing_account_name_raises_value_error() -> None:
-    """It raises ValueError when account_name is empty, regardless of auth."""
-    with pytest.raises(ValueError, match="account_name is required"):
-        build_git_url(
-            name="github",
-            account_name="",
-            repository_name="repo",
-            base_url="https://{name}.example.com/{account_name}/{repository_name}.git",
-            ssh_host="github.example.com",
-            auth=None,
-        )
-
-
-def test_missing_account_name_raises_before_checking_auth() -> None:
-    """It raises ValueError for empty account_name even with SSH auth."""
-    with pytest.raises(ValueError, match="account_name is required"):
-        build_git_url(
-            name="github",
-            account_name="",
-            repository_name="repo",
-            base_url="",
-            ssh_host="github.example.com",
-            auth=SshAuth(),
-        )
-
-
-def test_missing_base_url_raises_value_error_for_https() -> None:
-    """It raises ValueError when base_url is empty and not using SSH auth."""
-    with pytest.raises(ValueError, match="base_url is required"):
-        build_git_url(
-            name="github",
-            account_name="acme",
-            repository_name="repo",
-            base_url="",
-            ssh_host="github.example.com",
-            auth=None,
-        )
-
-
-def test_build_https_url_uses_all_placeholders() -> None:
+def test_build_git_url_valid_substitutes_every_placeholder() -> None:
     """It substitutes name, account_name and repository_name in base_url."""
     url = build_git_url(
         name="myprovider",
@@ -115,5 +59,38 @@ def test_build_https_url_uses_all_placeholders() -> None:
         ssh_host="ignored.example.com",
         auth=None,
     )
+    assert compare("eq", url, "https://myprovider.example.com/myaccount/myrepo")
 
-    assert url == "https://myprovider.example.com/myaccount/myrepo"
+
+@pytest.mark.parametrize(
+    ("base_url", "use_ssh", "message"),
+    [
+        pytest.param(_HTTPS_TEMPLATE, False, "account_name is required", id="no_account_https"),
+        pytest.param("", True, "account_name is required", id="no_account_ssh"),
+    ],
+)
+def test_build_git_url_invalid_missing_account_name(mocker, base_url: str, use_ssh: bool, message: str) -> None:  # noqa: FBT001
+    """It raises ValueError when account_name is empty, regardless of auth."""
+    auth = mocker.create_autospec(SshAuth, spec_set=True, instance=True) if use_ssh else None
+    with pytest.raises(ValueError, match=message):
+        build_git_url(
+            name="github",
+            account_name="",
+            repository_name="repo",
+            base_url=base_url,
+            ssh_host="github.example.com",
+            auth=auth,
+        )
+
+
+def test_build_git_url_invalid_missing_base_url_for_https() -> None:
+    """It raises ValueError when base_url is empty and auth is not SSH."""
+    with pytest.raises(ValueError, match="base_url is required"):
+        build_git_url(
+            name="github",
+            account_name="acme",
+            repository_name="repo",
+            base_url="",
+            ssh_host="github.example.com",
+            auth=None,
+        )

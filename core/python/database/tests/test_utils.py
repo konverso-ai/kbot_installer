@@ -1,17 +1,18 @@
 """Tests for database.utils module."""
 
-from pathlib import Path
-from unittest.mock import MagicMock, patch
-
-import pytest
+import contextlib
+import os
+from subprocess import CompletedProcess
+from unittest.mock import call
 
 import click
+import pytest
 
 from database.base import DbSettings
 from database.utils import (
     DEFAULT_DB_PASSWORD,
-    DatabaseDumpError,
     SCHEMA_VERSION_TABLE,
+    DatabaseDumpError,
     SqlFileError,
     apply_missing_upgrades,
     apply_schema,
@@ -32,509 +33,420 @@ from database.utils import (
 )
 from utils.utils_for_unit_tests import compare
 
+# Produced by kbot's own 'utils.SafeEncrypt("K0nversOK!")' with the salt bytes(range(16)).
+KBOT_REFERENCE = "YmU0NGU5ZDBmODFhODhkZjZmOGZhNzBlYmQzZjk1OGRlNTk2MzVlYTkwYTMwNzU5OTk3MjFlMmM4NGI5NjdhZSQAAQIDBAUGBwgJCgsMDQ4P"
 
-@pytest.fixture
-def settings(tmp_path: Path) -> DbSettings:
-    return DbSettings(
-        database="db",
-        user="user",
-        password="password",
-        psql_path=tmp_path / "bin" / "psql",
-        schema_paths=[tmp_path / "schema.sql"],
-        pg_dir=tmp_path / "pg",
+
+@pytest.mark.parametrize(
+    ("kwargs", "dbname"),
+    [
+        pytest.param({}, "db", id="settings-database"),
+        pytest.param({"database": "other_db"}, "other_db", id="override-database"),
+    ],
+)
+def test_connect_valid_connects_with_settings(mock_utils_connect, db_settings, kwargs, dbname) -> None:
+    """Test connect forwards the settings and the requested database to psycopg."""
+    connect(db_settings, **kwargs)
+
+    mock_utils_connect.assert_called_once_with(
+        host="localhost", port=5432, dbname=dbname, user="user", password="password"
     )
 
 
-@pytest.fixture
-def mock_connect() -> MagicMock:
-    with patch("database.utils.psycopg.connect") as mock:
-        yield mock
-
-
-@pytest.fixture
-def mock_conn(mock_connect: MagicMock) -> MagicMock:
-    conn = MagicMock()
-    cur = MagicMock()
-    conn.cursor.return_value.__enter__.return_value = cur
-    mock_connect.return_value.__enter__.return_value = conn
-    return conn
-
-
-@pytest.fixture
-def mock_subprocess_run() -> MagicMock:
-    with patch("database.utils.subprocess.run") as mock:
-        mock.return_value = MagicMock(returncode=0, stderr="")
-        yield mock
-
-
-class TestConnect:
-    """Test cases for connect."""
-
-    def test_connect_valid_uses_settings_database(self, settings: DbSettings, mock_connect: MagicMock) -> None:
-        connect(settings)
-
-        mock_connect.assert_called_once_with(
-            host=settings.host,
-            port=settings.port,
-            dbname=settings.database,
-            user=settings.user,
-            password=settings.password,
-        )
-
-    def test_connect_valid_overrides_database(self, settings: DbSettings, mock_connect: MagicMock) -> None:
-        connect(settings, database="other_db")
-
-        mock_connect.assert_called_once_with(
-            host=settings.host,
-            port=settings.port,
-            dbname="other_db",
-            user=settings.user,
-            password=settings.password,
-        )
-
-
-class TestExecuteSqlFile:
-    """Test cases for execute_sql_file."""
-
-    def test_executesqlfile_valid_invokes_psql_with_expected_arguments(
-        self,
-        settings: DbSettings,
-        mock_subprocess_run: MagicMock,
-        tmp_path: Path,
-    ) -> None:
-        sql_path = tmp_path / "script.sql"
-        sql_path.write_text("SELECT 1;", encoding="utf-8")
-
-        execute_sql_file(settings, sql_path)
-
-        mock_subprocess_run.assert_called_once()
-        command = mock_subprocess_run.call_args.args[0]
-        assert compare(
-            "eq",
-            command,
-            [
-                str(settings.psql_path),
-                "-v",
-                "ON_ERROR_STOP=1",
-                "-q",
-                "-h",
-                settings.host,
-                "-p",
-                str(settings.port),
-                "-U",
-                settings.user,
-                "-d",
-                settings.database,
-                "-f",
-                str(sql_path),
-            ],
-        )
-        env = mock_subprocess_run.call_args.kwargs["env"]
-        assert compare("eq", env["PGPASSWORD"], settings.password)
-
-    def test_executesqlfile_invalid_raises_when_psql_fails(
-        self,
-        settings: DbSettings,
-        mock_subprocess_run: MagicMock,
-        tmp_path: Path,
-    ) -> None:
-        sql_path = tmp_path / "script.sql"
-        sql_path.write_text("SELECT 1;", encoding="utf-8")
-        mock_subprocess_run.return_value = MagicMock(returncode=1, stderr="boom")
-
-        with pytest.raises(SqlFileError, match="boom"):
-            execute_sql_file(settings, sql_path)
-
-
-class TestEnsureVersionTable:
-    """Test cases for ensure_version_table."""
-
-    def test_ensureversiontable_valid_creates_table(self, settings: DbSettings, mock_conn: MagicMock) -> None:
-        ensure_version_table(settings)
-
-        cur = mock_conn.cursor.return_value.__enter__.return_value
-        cur.execute.assert_called_once()
-        assert compare("in", SCHEMA_VERSION_TABLE, cur.execute.call_args[0][0])
-
-
-class TestGetAppliedVersion:
-    """Test cases for get_applied_version."""
-
-    def test_getappliedversion_valid_returns_versions(self, settings: DbSettings, mock_conn: MagicMock) -> None:
-        cur = mock_conn.cursor.return_value.__enter__.return_value
-        cur.fetchall.return_value = [("1.0.0",), ("1.0.1",)]
-
-        result = get_applied_version(settings)
-
-        assert compare("eq", result, {"1.0.0", "1.0.1"})
-
-    def test_getappliedversion_valid_ensures_table_first(self, settings: DbSettings, mock_conn: MagicMock) -> None:
-        cur = mock_conn.cursor.return_value.__enter__.return_value
-        cur.fetchall.return_value = []
-
-        get_applied_version(settings)
-
-        assert compare("eq", cur.execute.call_count, 2)
-
-
-class TestMarkVersionApplied:
-    """Test cases for mark_version_applied."""
-
-    def test_markversionapplied_valid_inserts_version(self, settings: DbSettings, mock_conn: MagicMock) -> None:
-        mark_version_applied(settings, "1.0.0")
-
-        cur = mock_conn.cursor.return_value.__enter__.return_value
-        cur.execute.assert_called_once()
-        args = cur.execute.call_args[0]
-        assert compare("in", SCHEMA_VERSION_TABLE, args[0])
-        assert compare("eq", args[1], ("1.0.0",))
-
-
-class TestIsDatabaseEmpty:
-    """Test cases for is_database_empty."""
-
-    @pytest.mark.parametrize(
-        "count, expected",
-        [(0, True), (3, False)],
-    )
-    def test_isdatabaseempty_valid_reflects_table_count(
-        self,
-        settings: DbSettings,
-        mock_conn: MagicMock,
-        count: int,
-        expected: bool,  # noqa: FBT001
-    ) -> None:
-        cur = mock_conn.cursor.return_value.__enter__.return_value
-        cur.fetchone.return_value = (count,)
-
-        assert compare("eq", is_database_empty(settings), expected)
-
-
-class TestApplySchema:
-    """Test cases for apply_schema."""
-
-    def test_applyschema_valid_executes_schema_and_marks_version(
-        self,
-        settings: DbSettings,
-        mock_conn: MagicMock,
-        mock_subprocess_run: MagicMock,
-    ) -> None:
-        schema_path = settings.schema_paths[0]
-        schema_path.parent.mkdir(parents=True, exist_ok=True)
-        schema_path.write_text("CREATE TABLE foo();", encoding="utf-8")
-        settings.target_version = "1.0.0"
-
-        apply_schema(settings)
-
-        mock_subprocess_run.assert_called_once()
-        assert compare("in", str(schema_path), mock_subprocess_run.call_args.args[0])
-
-        cur = mock_conn.cursor.return_value.__enter__.return_value
-        assert compare(
-            "in",
-            ("1.0.0",),
-            [call.args[1] for call in cur.execute.call_args_list if len(call.args) > 1],
-        )
-
-    def test_applyschema_valid_skips_marking_version_without_target(
-        self,
-        settings: DbSettings,
-        mock_conn: MagicMock,
-        mock_subprocess_run: MagicMock,
-    ) -> None:
-        schema_path = settings.schema_paths[0]
-        schema_path.parent.mkdir(parents=True, exist_ok=True)
-        schema_path.write_text("CREATE TABLE foo();", encoding="utf-8")
-
-        apply_schema(settings)
-
-        cur = mock_conn.cursor.return_value.__enter__.return_value
-        for call in cur.execute.call_args_list:
-            assert compare("eq", len(call.args), 1)
-
-    def test_applyschema_valid_noop_when_schema_file_missing(
-        self,
-        settings: DbSettings,
-        mock_conn: MagicMock,
-        mock_subprocess_run: MagicMock,
-    ) -> None:
-        assert compare("eq", settings.schema_paths[0].exists(), False)
-
-        apply_schema(settings)
-
-        mock_subprocess_run.assert_not_called()
-        mock_conn.cursor.assert_not_called()
-
-    def test_applyschema_valid_applies_multiple_files_in_order(
-        self,
-        settings: DbSettings,
-        mock_conn: MagicMock,
-        mock_subprocess_run: MagicMock,
-        tmp_path: Path,
-    ) -> None:
-        dependency_schema = tmp_path / "dependency.sql"
-        dependency_schema.write_text("CREATE TABLE dependency();", encoding="utf-8")
-        top_schema = tmp_path / "top.sql"
-        top_schema.write_text("CREATE TABLE top();", encoding="utf-8")
-        settings.schema_paths = [dependency_schema, top_schema]
-
-        apply_schema(settings)
-
-        applied_files = [call.args[0][-1] for call in mock_subprocess_run.call_args_list]
-        assert compare(
-            "eq",
-            applied_files,
-            [str(dependency_schema), str(top_schema)],
-        )
-
-    def test_applyschema_valid_skips_missing_files_among_several(
-        self,
-        settings: DbSettings,
-        mock_conn: MagicMock,
-        mock_subprocess_run: MagicMock,
-        tmp_path: Path,
-    ) -> None:
-        missing_schema = tmp_path / "missing.sql"
-        existing_schema = tmp_path / "existing.sql"
-        existing_schema.write_text("CREATE TABLE existing();", encoding="utf-8")
-        settings.schema_paths = [missing_schema, existing_schema]
-
-        apply_schema(settings)
-
-        applied_files = [call.args[0][-1] for call in mock_subprocess_run.call_args_list]
-        assert compare("eq", applied_files, [str(existing_schema)])
-
-
-class TestUpgradeFiles:
-    """Test cases for upgrade_files."""
-
-    def test_upgradefiles_valid_returns_empty_without_upgrades_dir(self, settings: DbSettings) -> None:
-        assert compare("eq", upgrade_files(settings), [])
-
-    def test_upgradefiles_valid_returns_sorted_upgrade_files(self, settings: DbSettings, tmp_path: Path) -> None:
-        upgrades_dir = tmp_path / "upgrades"
-        upgrades_dir.mkdir()
-        (upgrades_dir / "upgrade_2.sql").write_text("", encoding="utf-8")
-        (upgrades_dir / "upgrade_1.sql").write_text("", encoding="utf-8")
-        (upgrades_dir / "not_an_upgrade.sql").write_text("", encoding="utf-8")
-        settings.upgrades_dir = upgrades_dir
-
-        result = upgrade_files(settings)
-
-        assert compare(
-            "eq",
-            [path.name for path in result],
-            ["upgrade_1.sql", "upgrade_2.sql"],
-        )
-
-
-class TestVersionFromUpgradeFile:
-    """Test cases for version_from_upgrade_file."""
-
-    def test_versionfromupgradefile_valid_strips_prefix(self) -> None:
-        assert compare(
-            "eq",
-            version_from_upgrade_file(Path("/upgrades/upgrade_1.2.3.sql")),
-            "1.2.3",
-        )
-
-
-class TestApplyMissingUpgrades:
-    """Test cases for apply_missing_upgrades."""
-
-    def test_applymissingupgrades_valid_applies_only_missing_versions(
-        self, settings: DbSettings, tmp_path: Path
-    ) -> None:
-        upgrades_dir = tmp_path / "upgrades"
-        upgrades_dir.mkdir()
-        (upgrades_dir / "upgrade_1.sql").write_text("ALTER 1;", encoding="utf-8")
-        (upgrades_dir / "upgrade_2.sql").write_text("ALTER 2;", encoding="utf-8")
-        settings.upgrades_dir = upgrades_dir
-
-        with (
-            patch("database.utils.get_applied_version", return_value={"1"}),
-            patch("database.utils.execute_sql_file") as mock_execute,
-            patch("database.utils.mark_version_applied") as mock_mark,
-        ):
-            apply_missing_upgrades(settings)
-
-            mock_execute.assert_called_once_with(settings=settings, path=upgrades_dir / "upgrade_2.sql")
-            mock_mark.assert_called_once_with(settings=settings, version="2")
-
-    def test_applymissingupgrades_valid_applies_nothing_when_up_to_date(
-        self, settings: DbSettings, tmp_path: Path
-    ) -> None:
-        upgrades_dir = tmp_path / "upgrades"
-        upgrades_dir.mkdir()
-        (upgrades_dir / "upgrade_1.sql").write_text("ALTER 1;", encoding="utf-8")
-        settings.upgrades_dir = upgrades_dir
-
-        with (
-            patch("database.utils.get_applied_version", return_value={"1"}),
-            patch("database.utils.execute_sql_file") as mock_execute,
-            patch("database.utils.mark_version_applied") as mock_mark,
-        ):
-            apply_missing_upgrades(settings)
-
-            mock_execute.assert_not_called()
-            mock_mark.assert_not_called()
-
-
-class TestResolveDbPassword:
-    """Tests for resolve_db_password."""
-
-    def test_resolvedbpassword_valid_returns_explicit_password_unchanged(self) -> None:
-        password, generated = resolve_db_password("explicit-pwd", no_password=False)
-
-        assert password == "explicit-pwd"
-        assert generated is None
-
-    def test_resolvedbpassword_valid_prefers_explicit_password_over_no_password(self) -> None:
-        password, generated = resolve_db_password("explicit-pwd", no_password=True)
-
-        assert password == "explicit-pwd"
-        assert generated is None
-
-    def test_resolvedbpassword_valid_generates_random_password_when_no_password(self) -> None:
-        password, generated = resolve_db_password(None, no_password=True)
-
-        assert password == generated
-        assert generated is not None
-        assert len(generated) > 0
-
-    def test_resolvedbpassword_valid_falls_back_to_default_password(self) -> None:
-        password, generated = resolve_db_password(None, no_password=False)
-
-        assert password == DEFAULT_DB_PASSWORD
-        assert generated is None
-
-
-class TestResolveAdminPassword:
-    """Tests for resolve_admin_password."""
-
-    def test_resolveadminpassword_valid_returns_env_password(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("KBOT_ADMIN_PASSWORD", "env-pwd")
-
-        password, generated = resolve_admin_password(no_password=False)
-
-        assert password == "env-pwd"
-        assert generated is None
-
-    def test_resolveadminpassword_valid_prefers_env_password_over_no_password(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv("KBOT_ADMIN_PASSWORD", "env-pwd")
-
-        password, generated = resolve_admin_password(no_password=True)
-
-        assert password == "env-pwd"
-        assert generated is None
-
-    def test_resolveadminpassword_valid_generates_random_password_when_no_password(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.delenv("KBOT_ADMIN_PASSWORD", raising=False)
-
-        password, generated = resolve_admin_password(no_password=True)
-
-        assert password == generated
-        assert generated is not None
-        assert len(generated) > 0
-
-    def test_resolveadminpassword_invalid_raises_without_env_or_flag(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.delenv("KBOT_ADMIN_PASSWORD", raising=False)
-
-        with pytest.raises(click.UsageError, match="KBOT_ADMIN_PASSWORD"):
-            resolve_admin_password(no_password=False)
-
-
-class TestDropOwnedObjects:
-    """Tests for drop_owned_objects."""
-
-    def test_dropownedobjects_valid_drops_owned_by_current_user(
-        self, settings: DbSettings, mock_conn: MagicMock
-    ) -> None:
-        drop_owned_objects(settings)
-
-        cur = mock_conn.cursor.return_value.__enter__.return_value
-        cur.execute.assert_called_once_with("DROP OWNED BY CURRENT_USER")
-        mock_conn.commit.assert_called_once()
-
-
-class TestDumpDatabase:
-    """Tests for dump_database."""
-
-    def test_dumpdatabase_valid_invokes_pgdump_next_to_psql(
-        self, settings: DbSettings, mock_subprocess_run: MagicMock, tmp_path: Path
-    ) -> None:
-        dump_path = tmp_path / "backups" / "dump.sql"
-
-        dump_database(settings, dump_path)
-
-        command = mock_subprocess_run.call_args.args[0]
-        assert compare("eq", command[0], str(settings.psql_path.with_name("pg_dump")))
-        assert compare("in", "--no-owner", command)
-        assert compare("eq", command[command.index("-f") + 1], str(dump_path))
-        assert compare("eq", command[-1], settings.database)
-        assert compare("eq", mock_subprocess_run.call_args.kwargs["env"]["PGPASSWORD"], settings.password)
-        assert compare("eq", dump_path.parent.is_dir(), True)
-
-    def test_dumpdatabase_invalid_raises_when_pgdump_fails(
-        self, settings: DbSettings, mock_subprocess_run: MagicMock, tmp_path: Path
-    ) -> None:
-        mock_subprocess_run.return_value = MagicMock(returncode=1, stderr="boom")
-
-        with pytest.raises(DatabaseDumpError, match="boom"):
-            dump_database(settings, tmp_path / "dump.sql")
-
-
-class TestSafeEncrypt:
-    """Tests for safe_encrypt."""
-
-    # Produced by kbot's own 'utils.SafeEncrypt("K0nversOK!")' with the salt bytes(range(16)).
-    KBOT_REFERENCE = (
-        "YmU0NGU5ZDBmODFhODhkZjZmOGZhNzBlYmQzZjk1OGRlNTk2MzVlYTkwYTMwNzU5OTk3MjFlMmM4NGI5NjdhZSQAAQIDBAUGBwgJCgsMDQ4P"
+def test_connect_valid_returns_connection(mock_utils_connect, db_settings) -> None:
+    """Test connect returns the psycopg connection."""
+    assert compare("is", connect(db_settings), mock_utils_connect.return_value)
+
+
+def test_execute_sql_file_valid_invokes_psql(mock_subprocess_run, db_settings, tmp_path) -> None:
+    """Test execute_sql_file runs psql with the connection arguments and the password in the environment."""
+    execute_sql_file(db_settings, tmp_path / "script.sql")
+
+    mock_subprocess_run.assert_called_once_with(
+        [
+            str(db_settings.psql_path),
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-q",
+            "-h",
+            "localhost",
+            "-p",
+            "5432",
+            "-U",
+            "user",
+            "-d",
+            "db",
+            "-f",
+            str(tmp_path / "script.sql"),
+        ],
+        env={**os.environ, "PGPASSWORD": "password"},
+        check=False,
+        capture_output=True,
+        text=True,
     )
 
-    def test_safeencrypt_valid_matches_kbot_reference_hash(self) -> None:
-        with patch("database.utils.secrets.token_bytes", return_value=bytes(range(16))):
-            assert compare("eq", safe_encrypt("K0nversOK!"), self.KBOT_REFERENCE)
 
-    def test_safeencrypt_valid_verifies_like_kbot_with_stored_salt(self) -> None:
-        assert compare("eq", safe_encrypt("K0nversOK!", self.KBOT_REFERENCE), self.KBOT_REFERENCE)
+def test_execute_sql_file_invalid_raises_when_psql_fails(mock_subprocess_run, db_settings, tmp_path) -> None:
+    """Test a failing psql raises SqlFileError with its stderr."""
+    mock_subprocess_run.return_value = CompletedProcess(args=[], returncode=1, stderr="boom")
 
-    def test_safeencrypt_invalid_wrong_password_does_not_verify(self) -> None:
-        assert compare("ne", safe_encrypt("wrong", self.KBOT_REFERENCE), self.KBOT_REFERENCE)
-
-    def test_safeencrypt_valid_uses_random_salt(self) -> None:
-        assert compare("ne", safe_encrypt("K0nversOK!"), safe_encrypt("K0nversOK!"))
+    with pytest.raises(SqlFileError, match="boom"):
+        execute_sql_file(db_settings, tmp_path / "script.sql")
 
 
-class TestSetAdminPassword:
-    """Tests for set_admin_password."""
+def test_ensure_version_table_valid_runs_one_statement(mock_utils_cursor, db_settings) -> None:
+    """Test ensure_version_table runs a single statement."""
+    ensure_version_table(db_settings)
 
-    def test_setadminpassword_valid_stores_hashed_password_with_parameterized_query(
-        self, settings: DbSettings, mock_conn: MagicMock
-    ) -> None:
-        set_admin_password(settings, "new-pwd")
+    mock_utils_cursor.execute.assert_called_once()
 
-        cur = mock_conn.cursor.return_value.__enter__.return_value
-        cur.execute.assert_called_once()
-        args = cur.execute.call_args[0]
-        assert compare("in", "users_im_account", args[0])
-        (stored,) = args[1]
-        assert compare("ne", stored, "new-pwd")
-        assert compare("eq", safe_encrypt("new-pwd", stored), stored)
-        mock_conn.commit.assert_called_once()
 
-    def test_setadminpassword_invalid_raises_when_admin_account_is_missing(
-        self, settings: DbSettings, mock_conn: MagicMock
-    ) -> None:
-        """No updated row means the users load did not create 'admin': fail instead of committing."""
-        cur = mock_conn.cursor.return_value.__enter__.return_value
-        cur.rowcount = 0
+def test_ensure_version_table_valid_creates_version_table(mock_utils_cursor, db_settings) -> None:
+    """Test the statement creates the schema version table."""
+    ensure_version_table(db_settings)
 
-        with pytest.raises(RuntimeError, match="No 'admin' account"):
-            set_admin_password(settings, "new-pwd")
+    assert compare("in", f"CREATE TABLE IF NOT EXISTS {SCHEMA_VERSION_TABLE}", mock_utils_cursor.execute.call_args.args[0])
 
-        mock_conn.commit.assert_not_called()
+
+def test_get_applied_version_valid_returns_versions(
+    mock_ensure_version_table, mock_utils_cursor, db_settings
+) -> None:
+    """Test the applied versions are returned as a set."""
+    mock_utils_cursor.fetchall.return_value = [("1.0.0",), ("1.0.1",)]
+
+    assert compare("eq", get_applied_version(db_settings), {"1.0.0", "1.0.1"})
+
+
+def test_get_applied_version_valid_ensures_table_first(
+    mock_ensure_version_table, mock_utils_cursor, db_settings
+) -> None:
+    """Test the version table is created before it is read."""
+    mock_utils_cursor.fetchall.return_value = []
+
+    get_applied_version(db_settings)
+
+    mock_ensure_version_table.assert_called_once_with(db_settings)
+
+
+def test_mark_version_applied_valid_inserts_version_parameter(mock_utils_cursor, db_settings) -> None:
+    """Test the version is passed as a bind parameter."""
+    mark_version_applied(db_settings, "1.0.0")
+
+    assert compare("eq", mock_utils_cursor.execute.call_args.args[1], ("1.0.0",))
+
+
+def test_mark_version_applied_valid_inserts_into_version_table(mock_utils_cursor, db_settings) -> None:
+    """Test the insert targets the schema version table."""
+    mark_version_applied(db_settings, "1.0.0")
+
+    assert compare("in", f"INSERT INTO {SCHEMA_VERSION_TABLE}", mock_utils_cursor.execute.call_args.args[0])
+
+
+@pytest.mark.parametrize(
+    ("row", "expected"),
+    [
+        pytest.param((0,), True, id="no-table"),
+        pytest.param((3,), False, id="has-tables"),
+        pytest.param(None, False, id="no-row"),
+    ],
+)
+def test_is_database_empty_valid_reflects_table_count(mock_utils_cursor, db_settings, row, expected) -> None:
+    """Test the database is empty only when the table count is zero."""
+    mock_utils_cursor.fetchone.return_value = row
+
+    assert compare("is", is_database_empty(db_settings), expected)
+
+
+def test_apply_schema_valid_executes_existing_files_in_order(
+    mock_execute_sql_file, mock_ensure_version_table, mock_mark_version_applied, make_db_kwargs, schema_files
+) -> None:
+    """Test every existing schema file is executed, dependencies first."""
+    settings = DbSettings(**make_db_kwargs(schema_paths=schema_files))
+
+    apply_schema(settings)
+
+    assert compare(
+        "eq",
+        mock_execute_sql_file.call_args_list,
+        [call(settings=settings, path=schema_files[0]), call(settings=settings, path=schema_files[1])],
+    )
+
+
+def test_apply_schema_valid_skips_missing_files(
+    mock_execute_sql_file, mock_ensure_version_table, mock_mark_version_applied, make_db_kwargs, schema_files, tmp_path
+) -> None:
+    """Test a missing schema file is skipped while the others are executed."""
+    settings = DbSettings(**make_db_kwargs(schema_paths=[tmp_path / "missing.sql", schema_files[0]]))
+
+    apply_schema(settings)
+
+    assert compare("eq", mock_execute_sql_file.call_args_list, [call(settings=settings, path=schema_files[0])])
+
+
+def test_apply_schema_valid_noop_when_no_schema_file_exists(
+    mock_execute_sql_file, mock_ensure_version_table, mock_mark_version_applied, db_settings
+) -> None:
+    """Test nothing is recorded when no schema file exists."""
+    apply_schema(db_settings)
+
+    mock_ensure_version_table.assert_not_called()
+
+
+def test_apply_schema_valid_ensures_version_table(
+    mock_execute_sql_file, mock_ensure_version_table, mock_mark_version_applied, make_db_kwargs, schema_files
+) -> None:
+    """Test the version table is ensured after applying a schema."""
+    settings = DbSettings(**make_db_kwargs(schema_paths=schema_files))
+
+    apply_schema(settings)
+
+    mock_ensure_version_table.assert_called_once_with(settings=settings)
+
+
+def test_apply_schema_valid_marks_target_version(
+    mock_execute_sql_file, mock_ensure_version_table, mock_mark_version_applied, make_db_kwargs, schema_files
+) -> None:
+    """Test the target version is recorded once the schema is applied."""
+    settings = DbSettings(**make_db_kwargs(schema_paths=schema_files, target_version="2.0.0"))
+
+    apply_schema(settings)
+
+    mock_mark_version_applied.assert_called_once_with(settings=settings, version="2.0.0")
+
+
+def test_apply_schema_valid_skips_marking_without_target_version(
+    mock_execute_sql_file, mock_ensure_version_table, mock_mark_version_applied, make_db_kwargs, schema_files
+) -> None:
+    """Test no version is recorded without a target version."""
+    apply_schema(DbSettings(**make_db_kwargs(schema_paths=schema_files)))
+
+    mock_mark_version_applied.assert_not_called()
+
+
+def test_upgrade_files_valid_returns_empty_without_upgrades_dir(db_settings) -> None:
+    """Test no upgrade file is listed without an upgrades directory."""
+    assert compare("eq", upgrade_files(db_settings), [])
+
+
+def test_upgrade_files_valid_returns_sorted_upgrade_files(make_db_kwargs, tmp_path) -> None:
+    """Test only upgrade_*.sql files are listed, sorted."""
+    [(tmp_path / name).write_text("") for name in ("upgrade_2.sql", "upgrade_1.sql", "notes.txt", "other.sql")]
+    settings = DbSettings(**make_db_kwargs(upgrades_dir=tmp_path))
+
+    assert compare("eq", upgrade_files(settings), [tmp_path / "upgrade_1.sql", tmp_path / "upgrade_2.sql"])
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [("upgrade_1.2.3.sql", "1.2.3"), ("upgrade_10.sql", "10"), ("plain.sql", "plain")],
+)
+def test_version_from_upgrade_file_valid_strips_prefix_and_suffix(name, expected, tmp_path) -> None:
+    """Test the version is the file stem without the upgrade_ prefix."""
+    assert compare("eq", version_from_upgrade_file(tmp_path / name), expected)
+
+
+def test_apply_missing_upgrades_valid_executes_only_missing_versions(
+    mock_execute_sql_file, mock_mark_version_applied, mock_get_applied_version, upgrades_settings, tmp_path
+) -> None:
+    """Test only the upgrades not yet recorded are executed."""
+    mock_get_applied_version.return_value = {"1"}
+
+    apply_missing_upgrades(upgrades_settings)
+
+    assert compare(
+        "eq",
+        mock_execute_sql_file.call_args_list,
+        [call(settings=upgrades_settings, path=tmp_path / "upgrade_2.sql")],
+    )
+
+
+def test_apply_missing_upgrades_valid_marks_only_missing_versions(
+    mock_execute_sql_file, mock_mark_version_applied, mock_get_applied_version, upgrades_settings
+) -> None:
+    """Test only the upgrades just applied are recorded."""
+    mock_get_applied_version.return_value = {"1"}
+
+    apply_missing_upgrades(upgrades_settings)
+
+    assert compare("eq", mock_mark_version_applied.call_args_list, [call(settings=upgrades_settings, version="2")])
+
+
+def test_apply_missing_upgrades_valid_applies_nothing_when_up_to_date(
+    mock_execute_sql_file, mock_mark_version_applied, mock_get_applied_version, upgrades_settings
+) -> None:
+    """Test nothing is executed when every version is recorded."""
+    mock_get_applied_version.return_value = {"1", "2"}
+
+    apply_missing_upgrades(upgrades_settings)
+
+    mock_execute_sql_file.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("db_password", "no_password", "expected"),
+    [
+        pytest.param("explicit", False, ("explicit", None), id="explicit"),
+        pytest.param("explicit", True, ("explicit", None), id="explicit-over-no-password"),
+        pytest.param(None, True, ("generated", "generated"), id="generated"),
+        pytest.param(None, False, (DEFAULT_DB_PASSWORD, None), id="default"),
+    ],
+)
+def test_resolve_db_password_valid_picks_password(mock_secrets, db_password, no_password, expected) -> None:
+    """Test the explicit password wins, then a generated one, then the default."""
+    assert compare("eq", resolve_db_password(db_password, no_password=no_password), expected)
+
+
+@pytest.mark.parametrize(
+    ("env", "no_password", "expected"),
+    [
+        pytest.param("from-env", False, ("from-env", None), id="env"),
+        pytest.param("from-env", True, ("from-env", None), id="env-over-no-password"),
+        pytest.param("", True, ("generated", "generated"), id="generated"),
+    ],
+)
+def test_resolve_admin_password_valid_picks_password(
+    mock_secrets, monkeypatch, env, no_password, expected
+) -> None:
+    """Test the environment password wins, then a generated one."""
+    monkeypatch.setenv("KBOT_ADMIN_PASSWORD", env)
+
+    assert compare("eq", resolve_admin_password(no_password=no_password), expected)
+
+
+def test_resolve_admin_password_invalid_raises_without_env_or_flag(monkeypatch) -> None:
+    """Test a missing admin password raises click.UsageError."""
+    monkeypatch.delenv("KBOT_ADMIN_PASSWORD", raising=False)
+
+    with pytest.raises(click.UsageError, match="KBOT_ADMIN_PASSWORD"):
+        resolve_admin_password(no_password=False)
+
+
+def test_drop_owned_objects_valid_drops_owned_by_current_user(mock_utils_cursor, db_settings) -> None:
+    """Test the statement drops everything owned by the connected user."""
+    drop_owned_objects(db_settings)
+
+    mock_utils_cursor.execute.assert_called_once_with("DROP OWNED BY CURRENT_USER")
+
+
+def test_drop_owned_objects_valid_commits(mock_utils_conn, mock_utils_cursor, db_settings) -> None:
+    """Test the drop is committed."""
+    drop_owned_objects(db_settings)
+
+    mock_utils_conn.commit.assert_called_once_with()
+
+
+def test_dump_database_valid_invokes_pg_dump_next_to_psql(mock_subprocess_run, db_settings, tmp_path) -> None:
+    """Test pg_dump runs with the connection arguments and the password in the environment."""
+    dump_database(db_settings, tmp_path / "dump.sql")
+
+    mock_subprocess_run.assert_called_once_with(
+        [
+            str(db_settings.psql_path.with_name("pg_dump")),
+            "-h",
+            "localhost",
+            "-p",
+            "5432",
+            "-U",
+            "user",
+            "--no-privileges",
+            "--no-owner",
+            "-n",
+            "public",
+            "-f",
+            str(tmp_path / "dump.sql"),
+            "db",
+        ],
+        env={**os.environ, "PGPASSWORD": "password"},
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_dump_database_valid_creates_parent_directory(mock_subprocess_run, db_settings, tmp_path) -> None:
+    """Test the directory of the dump file is created."""
+    dump_database(db_settings, tmp_path / "backups" / "dump.sql")
+
+    assert compare("is", (tmp_path / "backups").is_dir(), True)  # noqa: FBT003
+
+
+def test_dump_database_invalid_raises_when_pg_dump_fails(mock_subprocess_run, db_settings, tmp_path) -> None:
+    """Test a failing pg_dump raises DatabaseDumpError with its stderr."""
+    mock_subprocess_run.return_value = CompletedProcess(args=[], returncode=1, stderr="boom")
+
+    with pytest.raises(DatabaseDumpError, match="boom"):
+        dump_database(db_settings, tmp_path / "dump.sql")
+
+
+def test_safe_encrypt_valid_matches_kbot_reference_hash(mock_secrets) -> None:
+    """Test the hash with the reference salt equals kbot's own hash."""
+    assert compare("eq", safe_encrypt("K0nversOK!"), KBOT_REFERENCE)
+
+
+def test_safe_encrypt_valid_generates_16_byte_salt(mock_secrets) -> None:
+    """Test a new salt has the size used by kbot."""
+    safe_encrypt("K0nversOK!")
+
+    mock_secrets.token_bytes.assert_called_once_with(16)
+
+
+def test_safe_encrypt_valid_verifies_like_kbot_with_stored_salt() -> None:
+    """Test hashing with a stored hash reuses its salt, so the stored hash verifies."""
+    assert compare("eq", safe_encrypt("K0nversOK!", KBOT_REFERENCE), KBOT_REFERENCE)
+
+
+def test_safe_encrypt_invalid_wrong_password_does_not_verify() -> None:
+    """Test a wrong password does not reproduce the stored hash."""
+    assert compare("ne", safe_encrypt("wrong", KBOT_REFERENCE), KBOT_REFERENCE)
+
+
+def test_safe_encrypt_valid_uses_a_new_salt_each_time(mock_secrets) -> None:
+    """Test two hashes of the same password differ when the salt differs."""
+    mock_secrets.token_bytes.side_effect = [bytes(16), bytes(range(16))]
+
+    assert compare("ne", safe_encrypt("K0nversOK!"), safe_encrypt("K0nversOK!"))
+
+
+def test_set_admin_password_valid_stores_hashed_password_as_parameter(
+    stub_safe_encrypt, mock_utils_cursor, db_settings
+) -> None:
+    """Test the hash, not the clear password, is the bind parameter."""
+    set_admin_password(db_settings, "new-pwd")
+
+    assert compare("eq", mock_utils_cursor.execute.call_args.args[1], ("hashed",))
+
+
+def test_set_admin_password_valid_updates_account_table(stub_safe_encrypt, mock_utils_cursor, db_settings) -> None:
+    """Test the update targets the users_im_account table."""
+    set_admin_password(db_settings, "new-pwd")
+
+    assert compare("in", "UPDATE users_im_account", mock_utils_cursor.execute.call_args.args[0])
+
+
+def test_set_admin_password_valid_commits(stub_safe_encrypt, mock_utils_conn, mock_utils_cursor, db_settings) -> None:
+    """Test the update is committed."""
+    set_admin_password(db_settings, "new-pwd")
+
+    mock_utils_conn.commit.assert_called_once_with()
+
+
+def test_set_admin_password_invalid_raises_when_admin_account_is_missing(
+    stub_safe_encrypt, mock_utils_cursor, db_settings
+) -> None:
+    """Test no updated row raises RuntimeError because the users load did not create 'admin'."""
+    mock_utils_cursor.rowcount = 0
+
+    with pytest.raises(RuntimeError, match="No 'admin' account"):
+        set_admin_password(db_settings, "new-pwd")
+
+
+def test_set_admin_password_invalid_does_not_commit_when_admin_account_is_missing(
+    stub_safe_encrypt, mock_utils_conn, mock_utils_cursor, db_settings
+) -> None:
+    """Test nothing is committed when no admin account was updated."""
+    mock_utils_cursor.rowcount = 0
+
+    with contextlib.suppress(RuntimeError):
+        set_admin_password(db_settings, "new-pwd")
+
+    mock_utils_conn.commit.assert_not_called()

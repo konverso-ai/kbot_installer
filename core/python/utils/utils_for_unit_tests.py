@@ -13,6 +13,8 @@ CompareOperator = Literal[
     "le",
     "gt",
     "ge",
+    "is",
+    "is_not",
 ]
 
 T = TypeVar("T")
@@ -73,11 +75,19 @@ def _compare_ge(param1: C, param2: C) -> bool:
     return param1 >= param2
 
 
+def _compare_is(param1: object, param2: object) -> bool:
+    return param1 is param2
+
+
+def _compare_is_not(param1: object, param2: object) -> bool:
+    return param1 is not param2
+
+
 def compare(operator: CompareOperator, param1: object, param2: object = None) -> bool:
     """Compare values using a named operator.
 
     Operators: ``eq`` (==), ``ne`` (!=), ``not``, ``in``, ``not_in``,
-    ``lt``, ``le``, ``gt``, ``ge``.
+    ``lt``, ``le``, ``gt``, ``ge``, ``is``, ``is_not`` (identity).
 
     ``not`` only uses ``param1``.
     """

@@ -1,59 +1,75 @@
 """Tests for installable.factory module."""
 
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
-from installable.factory import build_workarea
-from installable.workarea_installable import WorkareaInstallable
+import pytest
+from installable.factory import build_workarea, create_installable
+from pytest_mock import MockerFixture
+from utils.product.product import Product
+from utils.utils_for_unit_tests import compare
 from workarea.rule_action import RuleAction
 from workarea.workarea_rule import WorkareaRule
 
+# --- create_installable ---
 
-class TestBuildWorkarea:
-    """Test cases for build_workarea."""
 
-    def test_buildworkarea_valid_returns_workareainstallable_without_installing(
-        self, tmp_path: Path
-    ) -> None:
-        installer_path = tmp_path / "installer"
-        workarea_path = tmp_path / "work"
+def test_createinstallable_valid_builds_class_from_loader(mocker: MockerFixture) -> None:
+    cls = mocker.patch("installable.factory.factory_class", autospec=True)
 
-        mock_product_a = MagicMock(name="dependency")
-        mock_product_a.name = "dependency"
-        mock_product_b = MagicMock(name="top_level")
-        mock_product_b.name = "top_level"
-        mock_service = MagicMock()
-        mock_service.load_products_from_disk.return_value = [mock_product_a, mock_product_b]
+    result = create_installable("workarea", workarea="w")
 
-        with patch(
-            "installer_support.installer_service.InstallerService",
-            return_value=mock_service,
-        ) as mock_service_cls:
-            result = build_workarea(installer_path, workarea_path)
+    assert compare("is", result, cls.return_value.return_value)
 
-        mock_service_cls.assert_called_once_with(installer_path)
-        assert isinstance(result, WorkareaInstallable)
-        assert result.workarea.installer_root == installer_path
-        assert result.workarea.work_root == workarea_path
-        assert result.workarea.products == [Path("dependency"), Path("top_level")]
-        # No install-time side effects: install() was never called on the result.
 
-    def test_buildworkarea_valid_loads_default_rules(self, tmp_path: Path) -> None:
-        installer_path = tmp_path / "installer"
-        workarea_path = tmp_path / "work"
+def test_createinstallable_valid_passes_kwargs_to_class(mocker: MockerFixture) -> None:
+    cls = mocker.patch("installable.factory.factory_class", autospec=True)
 
-        mock_service = MagicMock()
-        mock_service.load_products_from_disk.return_value = []
-        sentinel_rule = WorkareaRule(source=Path("core"), action=RuleAction.LINK)
+    create_installable("workarea", workarea="w")
 
-        with (
-            patch(
-                "installer_support.installer_service.InstallerService",
-                return_value=mock_service,
-            ),
-            patch("installable.factory.load_default_rules", return_value=[sentinel_rule]) as mock_rules,
-        ):
-            result = build_workarea(installer_path, workarea_path)
+    cls.return_value.assert_called_once_with(workarea="w")
 
-        mock_rules.assert_called_once_with()
-        assert result.workarea.rules == [sentinel_rule]
+
+def test_createinstallable_valid_looks_up_installable_package(mocker: MockerFixture) -> None:
+    cls = mocker.patch("installable.factory.factory_class", autospec=True)
+
+    create_installable("workarea")
+
+    cls.assert_called_once_with("workarea", "installable")
+
+
+# --- build_workarea ---
+
+
+
+
+def test_buildworkarea_valid_reads_products_of_installer(mock_build, tmp_path: Path) -> None:
+    build_workarea(tmp_path / "installer", tmp_path / "work")
+
+    mock_build["service"].assert_called_once_with(tmp_path / "installer")
+
+
+def test_buildworkarea_valid_builds_workarea_from_disk_products(mock_build, tmp_path: Path) -> None:
+    build_workarea(tmp_path / "installer", tmp_path / "work")
+
+    mock_build["workarea"].assert_called_once_with(
+        installer_root=tmp_path / "installer",
+        work_root=tmp_path / "work",
+        products=[Path("dependency"), Path("top_level")],
+        rules=[mock_build["rule"]],
+    )
+
+
+def test_buildworkarea_valid_loads_default_rules(mock_build, tmp_path: Path) -> None:
+    build_workarea(tmp_path / "installer", tmp_path / "work")
+
+    mock_build["rules"].assert_called_once_with()
+
+
+def test_buildworkarea_valid_wraps_workarea_without_installing(mock_build, tmp_path: Path) -> None:
+    build_workarea(tmp_path / "installer", tmp_path / "work")
+
+    mock_build["installable"].assert_called_once_with(workarea=mock_build["workarea"].return_value)
+
+
+def test_buildworkarea_valid_returns_installable(mock_build, tmp_path: Path) -> None:
+    assert compare("is", build_workarea(tmp_path / "installer", tmp_path / "work"), mock_build["installable"].return_value)

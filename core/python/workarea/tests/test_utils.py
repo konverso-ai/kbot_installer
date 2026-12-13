@@ -1,833 +1,871 @@
 """Tests for workarea.utils module."""
 
 import json
+import os
 from pathlib import Path
+from unittest.mock import ANY, call
 
 import pytest
+from workarea import utils
 from workarea.rule_action import RuleAction
-from workarea.utils import (
-    apply_rule,
-    apply_rules,
-    cleanup_unused_tests_dir,
-    clear_workarea,
-    copy_source,
-    is_broken_symlink,
-    iter_sources,
-    link_source,
-    matches_pattern,
-    render_variables,
-    repair_broken_links,
-    setup_drf_spectacular_static,
-    setup_drf_yasg_static,
-    setup_kbot_conf,
-    setup_products,
-    setup_products_registry,
-    setup_runtime_dirs,
-    should_keep,
+from utils.utils_for_unit_tests import compare
+
+
+def _write(path: Path, text: str = "") -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _names(root: Path, paths) -> list[str]:
+    return sorted(p.relative_to(root).as_posix() for p in paths)
+
+
+# --- matches_pattern ---
+@pytest.mark.parametrize(
+    ("relative", "pattern", "expected"),
+    [
+        pytest.param("Bot.py", "**/*.py", True, id="globstar-top-level"),
+        pytest.param("sub/Bot.py", "**/*.py", True, id="globstar-nested"),
+        pytest.param("a/b/c/Bot.py", "**/*.py", True, id="globstar-deep"),
+        pytest.param("Bot.pyc", "**/*.py", False, id="globstar-extension-mismatch"),
+        pytest.param("a/b.py", "*.py", False, id="star-does-not-cross-slash"),
+        pytest.param("b.py", "*.py", True, id="star-single-segment"),
+        pytest.param("a/b.py", "a/*.py", True, id="literal-prefix"),
+        pytest.param("a/b/c.py", "a/**", True, id="trailing-globstar"),
+        pytest.param("a", "a/b", False, id="path-shorter-than-pattern"),
+        pytest.param("a/b", "a", False, id="path-longer-than-pattern"),
+        pytest.param("ab.py", "a?.py", True, id="question-mark"),
+        pytest.param("x/core/y.py", "**/core/*.py", True, id="inner-globstar"),
+    ],
 )
-from workarea.workarea_rule import WorkareaRule
+def test_matchespattern_valid_matches_glob(relative, pattern, expected) -> None:
+    """It matches a POSIX relative path against a glob where ** spans segments."""
+    assert compare("eq", utils.matches_pattern(relative, pattern), expected)
 
 
-def _rule(**overrides: object) -> WorkareaRule:
-    defaults: dict[str, object] = {"source": Path("core"), "action": RuleAction.LINK}
-    defaults.update(overrides)
-    return WorkareaRule(**defaults)
+# --- should_keep ---
+@pytest.mark.parametrize(
+    ("kwargs", "relative", "expected"),
+    [
+        pytest.param({}, "a.py", True, id="no-filters"),
+        pytest.param({"includes": ["**/*.py"]}, "a.py", True, id="include-match"),
+        pytest.param({"includes": ["**/*.py"]}, "a.txt", False, id="include-miss"),
+        pytest.param({"excludes": ["**/*.pyc"]}, "a.pyc", False, id="exclude-match"),
+        pytest.param({"excludes": ["**/*.pyc"]}, "a.py", True, id="exclude-miss"),
+        pytest.param({"includes": ["**/*.py"], "excludes": ["test_*"]}, "test_a.py", False, id="exclude-wins"),
+    ],
+)
+def test_shouldkeep_valid_applies_includes_and_excludes(make_rule, kwargs, relative, expected) -> None:
+    """It keeps a path matching an include (if any) and no exclude."""
+    root = Path("/root")
+
+    assert compare("eq", utils.should_keep(root / relative, root, make_rule(**kwargs)), expected)
 
 
-class TestShouldKeep:
-    def test_keeps_when_no_includes_or_excludes(self, tmp_path: Path) -> None:
-        path = tmp_path / "a" / "b.py"
-        assert should_keep(path, tmp_path, _rule()) is True
-
-    def test_rejects_when_not_matching_includes(self, tmp_path: Path) -> None:
-        path = tmp_path / "b.txt"
-        rule = _rule(includes=["*.py"])
-        assert should_keep(path, tmp_path, rule) is False
-
-    def test_keeps_when_matching_includes(self, tmp_path: Path) -> None:
-        path = tmp_path / "b.py"
-        rule = _rule(includes=["*.py"])
-        assert should_keep(path, tmp_path, rule) is True
-
-    def test_rejects_when_matching_excludes(self, tmp_path: Path) -> None:
-        path = tmp_path / "b.pyc"
-        rule = _rule(excludes=["*.pyc"])
-        assert should_keep(path, tmp_path, rule) is False
-
-    def test_includes_take_precedence_before_excludes_are_checked(
-        self, tmp_path: Path
-    ) -> None:
-        path = tmp_path / "sub" / "b.py"
-        rule = _rule(includes=["sub/*.py"], excludes=["*.pyc"])
-        assert should_keep(path, tmp_path, rule) is True
-
-    def test_double_star_pattern_matches_top_level_file(self, tmp_path: Path) -> None:
-        """Regression: `**/*.py` must also match files directly under root.
-
-        Plain `fnmatch` (unlike shell/gitignore globs) requires a literal `/`
-        before `*.py` for a `**/*.py` pattern, so a top-level file like
-        `core/python/Bot.py` (relative path `Bot.py`, no `/`) was silently
-        excluded from every rule using `**/...` includes.
-        """
-        path = tmp_path / "Bot.py"
-        rule = _rule(includes=["**/*.py"])
-        assert should_keep(path, tmp_path, rule) is True
-
-    def test_double_star_pattern_still_matches_nested_file(self, tmp_path: Path) -> None:
-        path = tmp_path / "sub" / "Bot.py"
-        rule = _rule(includes=["**/*.py"])
-        assert should_keep(path, tmp_path, rule) is True
+# --- render_variables ---
+@pytest.mark.parametrize(
+    ("content", "variables", "expected"),
+    [
+        pytest.param("a __X__ b", {"__X__": "1"}, "a 1 b", id="single"),
+        pytest.param("__X__ __X__", {"__X__": "1"}, "1 1", id="repeated"),
+        pytest.param("__X__ __Y__", {"__X__": "1", "__Y__": "2"}, "1 2", id="several"),
+        pytest.param("plain", {"__X__": "1"}, "plain", id="absent-key"),
+        pytest.param("__X__", {}, "__X__", id="no-variables"),
+    ],
+)
+def test_rendervariables_valid_replaces_keys(content, variables, expected) -> None:
+    """It replaces every occurrence of each key by its value."""
+    assert compare("eq", utils.render_variables(content, variables), expected)
 
 
-class TestMatchesPattern:
-    def test_double_star_matches_zero_directories(self) -> None:
-        assert matches_pattern("Bot.py", "**/*.py") is True
+# --- is_broken_symlink ---
+def test_isbrokensymlink_valid_dangling_link_is_broken(tmp_path: Path) -> None:
+    """It reports a symlink to a missing target as broken."""
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path / "missing")
 
-    def test_double_star_matches_one_directory(self) -> None:
-        assert matches_pattern("sub/Bot.py", "**/*.py") is True
-
-    def test_double_star_matches_several_directories(self) -> None:
-        assert matches_pattern("a/b/c/Bot.py", "**/*.py") is True
-
-    def test_double_star_suffix_matches_nested_paths(self) -> None:
-        assert matches_pattern("web/images/sub/foo.png", "web/images/**") is True
-
-    def test_rejects_non_matching_extension(self) -> None:
-        assert matches_pattern("Bot.txt", "**/*.py") is False
-
-    def test_literal_pattern_matches_exact_name_only(self) -> None:
-        assert matches_pattern("RunBot.py", "RunBot.py") is True
-        assert matches_pattern("sub/RunBot.py", "RunBot.py") is False
+    assert compare("eq", utils.is_broken_symlink(link), True)
 
 
-def test_render_variables_replaces_all_occurrences() -> None:
-    content = "home=__KBOT_HOME__ user=__KBOT_USER__ again=__KBOT_HOME__"
-    result = render_variables(
-        content, {"__KBOT_HOME__": "/work", "__KBOT_USER__": "bob"}
+def test_isbrokensymlink_valid_working_link_is_not_broken(tmp_path: Path) -> None:
+    """It does not report a symlink to an existing target."""
+    target = _write(tmp_path / "t")
+    link = tmp_path / "link"
+    link.symlink_to(target)
+
+    assert compare("eq", utils.is_broken_symlink(link), False)
+
+
+def test_isbrokensymlink_valid_regular_file_is_not_broken(tmp_path: Path) -> None:
+    """It does not report a regular file."""
+    assert compare("eq", utils.is_broken_symlink(_write(tmp_path / "f")), False)
+
+
+# --- repair_broken_links ---
+def test_repairbrokenlinks_valid_removes_broken_link(tmp_path: Path) -> None:
+    """It removes a broken symlink."""
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path / "missing")
+
+    utils.repair_broken_links([link])
+
+    assert compare("eq", link.is_symlink(), False)
+
+
+def test_repairbrokenlinks_valid_keeps_working_link(tmp_path: Path) -> None:
+    """It keeps a symlink whose target exists."""
+    link = tmp_path / "link"
+    link.symlink_to(_write(tmp_path / "t"))
+
+    utils.repair_broken_links([link])
+
+    assert compare("eq", link.is_symlink(), True)
+
+
+def test_repairbrokenlinks_valid_interactive_accepted_removes_link(tmp_path: Path, mock_prompter) -> None:
+    """It removes a broken link the user agreed to rebuild."""
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path / "missing")
+
+    utils.repair_broken_links([link], interactive=True)
+
+    assert compare("eq", link.is_symlink(), False)
+
+
+def test_repairbrokenlinks_valid_interactive_declined_keeps_link(tmp_path: Path, mock_prompter) -> None:
+    """It keeps a broken link the user declined to rebuild."""
+    mock_prompter.ask_yn.return_value = False
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path / "missing")
+
+    utils.repair_broken_links([link], interactive=True)
+
+    assert compare("eq", link.is_symlink(), True)
+
+
+def test_repairbrokenlinks_valid_non_interactive_never_prompts(tmp_path: Path, mock_prompter) -> None:
+    """It does not prompt when interactive is False."""
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path / "missing")
+
+    utils.repair_broken_links([link])
+
+    mock_prompter.ask_yn.assert_not_called()
+
+
+# --- remove_installer_links ---
+def test_removeinstallerlinks_valid_removes_link_into_installer(tmp_path: Path) -> None:
+    """It removes a symlink targeting the installer root, even a dangling one."""
+    work, installer = tmp_path / "work", tmp_path / "installer"
+    work.mkdir()
+    link = work / "link"
+    link.symlink_to(installer / "prod" / "a")
+
+    utils.remove_installer_links(work, installer)
+
+    assert compare("eq", link.is_symlink(), False)
+
+
+def test_removeinstallerlinks_valid_removes_relative_link_into_installer(tmp_path: Path) -> None:
+    """It resolves relative link targets lexically before comparing."""
+    work, installer = tmp_path / "work", tmp_path / "installer"
+    work.mkdir()
+    link = work / "link"
+    link.symlink_to(Path(os.path.relpath(installer / "prod", work)))
+
+    utils.remove_installer_links(work, installer)
+
+    assert compare("eq", link.is_symlink(), False)
+
+
+def test_removeinstallerlinks_valid_keeps_foreign_link(tmp_path: Path) -> None:
+    """It keeps a symlink pointing outside the installer root."""
+    work = tmp_path / "work"
+    work.mkdir()
+    link = work / "link"
+    link.symlink_to(_write(tmp_path / "other" / "f"))
+
+    utils.remove_installer_links(work, tmp_path / "installer")
+
+    assert compare("eq", link.is_symlink(), True)
+
+
+def test_removeinstallerlinks_valid_keeps_regular_file(tmp_path: Path) -> None:
+    """It keeps regular files."""
+    work = tmp_path / "work"
+    file = _write(work / "f")
+
+    utils.remove_installer_links(work, tmp_path / "installer")
+
+    assert compare("eq", file.exists(), True)
+
+
+# --- link_source ---
+def test_linksource_valid_file_creates_symlink_to_source(tmp_path: Path) -> None:
+    """It symlinks a source file at the target, creating parents."""
+    source = _write(tmp_path / "src" / "f")
+    target = tmp_path / "work" / "a" / "f"
+
+    utils.link_source(source, target)
+
+    assert compare("eq", target.readlink(), source)
+
+
+def test_linksource_valid_directory_creates_real_directory(tmp_path: Path) -> None:
+    """It creates a real directory (not a link) for a source directory."""
+    source = tmp_path / "src"
+    source.mkdir()
+    target = tmp_path / "work" / "d"
+
+    utils.link_source(source, target)
+
+    assert compare("eq", target.is_dir() and not target.is_symlink(), True)
+
+
+# --- copy_source ---
+def test_copysource_valid_copies_file_content(tmp_path: Path) -> None:
+    """It copies a file byte for byte, creating parents."""
+    source = _write(tmp_path / "src", "hello __X__")
+    target = tmp_path / "work" / "a" / "f"
+
+    utils.copy_source(source, target)
+
+    assert compare("eq", target.read_text(), "hello __X__")
+
+
+def test_copysource_valid_renders_variables(tmp_path: Path) -> None:
+    """It renders placeholders when variables are given."""
+    source = _write(tmp_path / "src", "hello __X__")
+    target = tmp_path / "work" / "f"
+
+    utils.copy_source(source, target, variables={"__X__": "bob"})
+
+    assert compare("eq", target.read_text(), "hello bob")
+
+
+def test_copysource_valid_rendered_copy_keeps_file_mode(tmp_path: Path) -> None:
+    """It keeps the source file mode on a rendered copy."""
+    source = _write(tmp_path / "src", "__X__")
+    source.chmod(0o750)
+    target = tmp_path / "work" / "f"
+
+    utils.copy_source(source, target, variables={"__X__": "1"})
+
+    assert compare("eq", target.stat().st_mode & 0o777, 0o750)
+
+
+def test_copysource_valid_directory_creates_directory(tmp_path: Path) -> None:
+    """It creates the target directory for a source directory."""
+    source = tmp_path / "src"
+    source.mkdir()
+    target = tmp_path / "work" / "d"
+
+    utils.copy_source(source, target)
+
+    assert compare("eq", target.is_dir(), True)
+
+
+def test_copysource_valid_dangling_symlink_is_skipped(tmp_path: Path) -> None:
+    """It skips a dangling source symlink."""
+    source = tmp_path / "src"
+    source.symlink_to(tmp_path / "missing")
+    target = tmp_path / "work" / "f"
+
+    utils.copy_source(source, target)
+
+    assert compare("eq", target.exists(), False)
+
+
+# --- iter_sources ---
+@pytest.mark.parametrize(
+    ("kwargs", "expected"),
+    [
+        pytest.param({}, ["a.py", "b.txt", "sub", "sub/c.py"], id="recursive"),
+        pytest.param({"recursive": False}, ["a.py", "b.txt", "sub"], id="flat"),
+        pytest.param({"includes": ["**/*.py"]}, ["a.py", "sub/c.py"], id="includes"),
+        pytest.param({"excludes": ["**/*.py"]}, ["b.txt", "sub"], id="excludes"),
+    ],
+)
+def test_itersources_valid_yields_kept_paths(tmp_path: Path, make_rule, kwargs, expected) -> None:
+    """It yields the paths under the root kept by the rule."""
+    _write(tmp_path / "a.py")
+    _write(tmp_path / "b.txt")
+    _write(tmp_path / "sub" / "c.py")
+
+    assert compare("eq", _names(tmp_path, utils.iter_sources(tmp_path, make_rule(**kwargs))), expected)
+
+
+# --- _is_stale_copy ---
+@pytest.mark.parametrize(
+    ("source_text", "target_text", "variables", "expected"),
+    [
+        pytest.param("same", "same", {}, False, id="plain-equal"),
+        pytest.param("new", "old", {}, True, id="plain-different"),
+        pytest.param("v __X__", "v 1", {"__X__": "1"}, False, id="rendered-equal"),
+        pytest.param("v __X__", "v 2", {"__X__": "1"}, True, id="rendered-different"),
+    ],
+)
+def test_isstalecopy_valid_compares_content(tmp_path: Path, source_text, target_text, variables, expected) -> None:
+    """It compares the target with the (rendered) source content."""
+    source = _write(tmp_path / "s", source_text)
+    target = _write(tmp_path / "t", target_text)
+
+    assert compare("eq", utils._is_stale_copy(source, target, variables), expected)  # noqa: SLF001
+
+
+def test_isstalecopy_valid_symlink_target_is_stale(tmp_path: Path) -> None:
+    """It always considers a symlink target stale."""
+    source = _write(tmp_path / "s", "x")
+    target = tmp_path / "t"
+    target.symlink_to(source)
+
+    assert compare("eq", utils._is_stale_copy(source, target, {}), True)  # noqa: SLF001
+
+
+def test_isstalecopy_valid_directory_source_is_not_stale(tmp_path: Path) -> None:
+    """It never considers a directory source stale."""
+    source = tmp_path / "s"
+    source.mkdir()
+
+    assert compare("eq", utils._is_stale_copy(source, tmp_path / "t", {}), False)  # noqa: SLF001
+
+
+def test_isstalecopy_valid_directory_target_is_not_stale(tmp_path: Path) -> None:
+    """It never considers a directory target stale."""
+    source = _write(tmp_path / "s")
+    target = tmp_path / "t"
+    target.mkdir()
+
+    assert compare("eq", utils._is_stale_copy(source, target, {}), False)  # noqa: SLF001
+
+
+def test_isstalecopy_valid_dangling_source_is_not_stale(tmp_path: Path) -> None:
+    """It never considers a dangling source symlink stale."""
+    source = tmp_path / "s"
+    source.symlink_to(tmp_path / "missing")
+
+    assert compare("eq", utils._is_stale_copy(source, _write(tmp_path / "t"), {}), False)  # noqa: SLF001
+
+
+# --- _refresh_copy ---
+def test_refreshcopy_valid_replaces_target_with_fresh_copy(tmp_path: Path) -> None:
+    """It replaces an outdated target with a fresh copy."""
+    source = _write(tmp_path / "s", "new")
+    target = _write(tmp_path / "t", "old")
+
+    utils._refresh_copy(source, target, {}, interactive=False)  # noqa: SLF001
+
+    assert compare("eq", target.read_text(), "new")
+
+
+def test_refreshcopy_valid_symlink_target_does_not_overwrite_source(tmp_path: Path) -> None:
+    """It replaces a symlink target instead of writing through it."""
+    source = _write(tmp_path / "s", "new")
+    target = tmp_path / "t"
+    target.symlink_to(source)
+
+    utils._refresh_copy(source, target, {}, interactive=False)  # noqa: SLF001
+
+    assert compare("eq", target.is_symlink(), False)
+
+
+def test_refreshcopy_valid_interactive_accepted_replaces_target(tmp_path: Path, mock_prompter) -> None:
+    """It refreshes when the user agrees."""
+    source = _write(tmp_path / "s", "new")
+    target = _write(tmp_path / "t", "old")
+
+    utils._refresh_copy(source, target, {}, interactive=True)  # noqa: SLF001
+
+    assert compare("eq", target.read_text(), "new")
+
+
+def test_refreshcopy_valid_interactive_declined_keeps_target(tmp_path: Path, mock_prompter) -> None:
+    """It keeps the target when the user declines."""
+    mock_prompter.ask_yn.return_value = False
+    source = _write(tmp_path / "s", "new")
+    target = _write(tmp_path / "t", "old")
+
+    utils._refresh_copy(source, target, {}, interactive=True)  # noqa: SLF001
+
+    assert compare("eq", target.read_text(), "old")
+
+
+# --- apply_rule ---
+def _apply(tmp_path: Path, rule, **kwargs) -> Path:
+    work = tmp_path / "work"
+    utils.apply_rule(tmp_path / "product", work, rule, runtime_variables=kwargs.pop("variables", {}), **kwargs)
+    return work
+
+
+def test_applyrule_valid_missing_source_root_does_nothing(tmp_path: Path, make_rule) -> None:
+    """It does nothing when the rule's source does not exist."""
+    work = _apply(tmp_path, make_rule("core"))
+
+    assert compare("eq", work.exists(), False)
+
+
+def test_applyrule_valid_link_rule_symlinks_files(tmp_path: Path, make_rule) -> None:
+    """It symlinks matching files for a link rule."""
+    source = _write(tmp_path / "product" / "core" / "a.py")
+
+    work = _apply(tmp_path, make_rule("core"))
+
+    assert compare("eq", (work / "core" / "a.py").readlink(), source)
+
+
+def test_applyrule_valid_target_overrides_destination(tmp_path: Path, make_rule) -> None:
+    """It writes under the rule's target when set."""
+    _write(tmp_path / "product" / "core" / "a.py")
+
+    work = _apply(tmp_path, make_rule("core", target="other"))
+
+    assert compare("eq", (work / "other" / "a.py").is_symlink(), True)
+
+
+def test_applyrule_valid_copy_rule_renders_placeholders(tmp_path: Path, make_rule) -> None:
+    """It copies files and renders the rule's placeholders."""
+    _write(tmp_path / "product" / "bin" / "rc", "home=__H__")
+
+    work = _apply(tmp_path, make_rule("bin", RuleAction.COPY, placeholders=["__H__"]), variables={"__H__": "/w", "__U__": "u"})
+
+    assert compare("eq", (work / "bin" / "rc").read_text(), "home=/w")
+
+
+def test_applyrule_invalid_unknown_placeholder_raises(tmp_path: Path, make_rule) -> None:
+    """It fails when a placeholder has no runtime value."""
+    _write(tmp_path / "product" / "bin" / "rc")
+
+    with pytest.raises(KeyError):
+        _apply(tmp_path, make_rule("bin", RuleAction.COPY, placeholders=["__H__"]))
+
+
+def test_applyrule_valid_ignore_rule_creates_nothing(tmp_path: Path, make_rule) -> None:
+    """It creates nothing for an ignore rule."""
+    _write(tmp_path / "product" / "core" / "a.py")
+
+    work = _apply(tmp_path, make_rule("core", RuleAction.IGNORE))
+
+    assert compare("eq", (work / "core" / "a.py").exists(), False)
+
+
+def test_applyrule_valid_existing_target_is_left_untouched(tmp_path: Path, make_rule) -> None:
+    """It leaves an existing target alone when the rule is not a refreshing copy."""
+    _write(tmp_path / "product" / "core" / "a.py", "new")
+    _write(tmp_path / "work" / "core" / "a.py", "old")
+
+    work = _apply(tmp_path, make_rule("core", RuleAction.COPY))
+
+    assert compare("eq", (work / "core" / "a.py").read_text(), "old")
+
+
+def test_applyrule_valid_refresh_copy_replaces_stale_target(tmp_path: Path, make_rule) -> None:
+    """It replaces a stale target of a refreshing copy rule."""
+    _write(tmp_path / "product" / "core" / "a.py", "new")
+    _write(tmp_path / "work" / "core" / "a.py", "old")
+
+    work = _apply(tmp_path, make_rule("core", RuleAction.COPY, refresh=True))
+
+    assert compare("eq", (work / "core" / "a.py").read_text(), "new")
+
+
+def test_applyrule_valid_refresh_ignored_for_link_rule(tmp_path: Path, make_rule) -> None:
+    """It does not refresh targets of link rules."""
+    _write(tmp_path / "product" / "core" / "a.py", "new")
+    _write(tmp_path / "work" / "core" / "a.py", "old")
+
+    work = _apply(tmp_path, make_rule("core", RuleAction.LINK, refresh=True))
+
+    assert compare("eq", (work / "core" / "a.py").read_text(), "old")
+
+
+def test_applyrule_valid_interactive_declined_keeps_stale_target(tmp_path: Path, make_rule, mock_prompter) -> None:
+    """It keeps a stale target the user declined to refresh."""
+    mock_prompter.ask_yn.return_value = False
+    _write(tmp_path / "product" / "core" / "a.py", "new")
+    _write(tmp_path / "work" / "core" / "a.py", "old")
+
+    work = _apply(tmp_path, make_rule("core", RuleAction.COPY, refresh=True), interactive=True)
+
+    assert compare("eq", (work / "core" / "a.py").read_text(), "old")
+
+
+def test_applyrule_valid_claimed_target_is_skipped(tmp_path: Path, make_rule) -> None:
+    """It skips targets already claimed by an earlier product."""
+    _write(tmp_path / "product" / "core" / "a.py")
+    claimed = {tmp_path / "work" / "core" / "a.py"}
+
+    work = _apply(tmp_path, make_rule("core"), claimed=claimed)
+
+    assert compare("eq", (work / "core" / "a.py").exists(), False)
+
+
+def test_applyrule_valid_claims_provided_targets(tmp_path: Path, make_rule) -> None:
+    """It adds the targets it provides to the claimed set."""
+    _write(tmp_path / "product" / "core" / "a.py")
+    claimed: set[Path] = set()
+
+    work = _apply(tmp_path, make_rule("core"), claimed=claimed)
+
+    assert compare("in", work / "core" / "a.py", claimed)
+
+
+# --- apply_rules ---
+def test_applyrules_valid_applies_each_rule_in_order(mocker, make_rule) -> None:
+    """It applies every rule in order with the shared options."""
+    mock_apply = mocker.patch("workarea.utils.apply_rule", autospec=True)
+    first, second = make_rule("a"), make_rule("b")
+    claimed: set[Path] = set()
+
+    utils.apply_rules(Path("p"), Path("w"), [first, second], runtime_variables={"k": "v"}, claimed=claimed, interactive=True)
+
+    mock_apply.assert_has_calls(
+        [
+            call(product_root=Path("p"), work_root=Path("w"), rule=rule, runtime_variables={"k": "v"}, claimed=claimed, interactive=True)
+            for rule in (first, second)
+        ]
     )
 
-    assert result == "home=/work user=bob again=/work"
 
+def test_applyrules_valid_shares_one_claimed_set_by_default(mocker, make_rule) -> None:
+    """It shares one fresh claimed set across rules when none is given."""
+    mock_apply = mocker.patch("workarea.utils.apply_rule", autospec=True)
 
-def test_render_variables_is_noop_without_variables() -> None:
-    assert render_variables("hello", {}) == "hello"
+    utils.apply_rules(Path("p"), Path("w"), [make_rule("a"), make_rule("b")], runtime_variables={})
 
+    first, second = mock_apply.call_args_list
+    assert compare("is", first.kwargs["claimed"], second.kwargs["claimed"])
 
-class TestIsBrokenSymlink:
-    def test_true_for_dangling_symlink(self, tmp_path: Path) -> None:
-        link = tmp_path / "link"
-        link.symlink_to(tmp_path / "missing")
 
-        assert is_broken_symlink(link) is True
+# --- setup_kbot_conf ---
+def test_setupkbotconf_valid_creates_default_conf(tmp_path: Path) -> None:
+    """It creates conf/kbot.conf with the default header."""
+    utils.setup_kbot_conf(tmp_path)
 
-    def test_false_for_valid_symlink(self, tmp_path: Path) -> None:
-        target = tmp_path / "target"
-        target.write_text("data")
-        link = tmp_path / "link"
-        link.symlink_to(target)
+    assert compare("in", "# Kbot configuration file", (tmp_path / "conf" / "kbot.conf").read_text())
 
-        assert is_broken_symlink(link) is False
 
-    def test_false_for_regular_file(self, tmp_path: Path) -> None:
-        path = tmp_path / "file"
-        path.write_text("data")
+def test_setupkbotconf_valid_keeps_existing_conf(tmp_path: Path) -> None:
+    """It does not overwrite an existing conf/kbot.conf."""
+    conf = _write(tmp_path / "conf" / "kbot.conf", "mine")
 
-        assert is_broken_symlink(path) is False
+    utils.setup_kbot_conf(tmp_path)
 
+    assert compare("eq", conf.read_text(), "mine")
 
-class TestLinkSource:
-    def test_creates_real_directory_for_dir_source(self, tmp_path: Path) -> None:
-        source = tmp_path / "source_dir"
-        source.mkdir()
-        target = tmp_path / "target_dir"
 
-        link_source(source, target)
+# --- setup_runtime_dirs ---
+@pytest.mark.parametrize(
+    "relative",
+    ["logs/httpd", "var/pkl", "var/pkl/storage", "var/pkl/test_results", "var/cache"],
+)
+def test_setupruntimedirs_valid_creates_directory(tmp_path: Path, relative) -> None:
+    """It creates each runtime directory."""
+    utils.setup_runtime_dirs(tmp_path)
 
-        assert target.is_dir()
-        assert not target.is_symlink()
+    assert compare("eq", (tmp_path / relative).is_dir(), True)
 
-    def test_symlinks_file_source(self, tmp_path: Path) -> None:
-        source = tmp_path / "source.txt"
-        source.write_text("data")
-        target = tmp_path / "nested" / "target.txt"
 
-        link_source(source, target)
+# --- setup_products ---
+def test_setupproducts_valid_symlinks_product_roots(tmp_path: Path) -> None:
+    """It symlinks each product root under products/ by name."""
+    product = tmp_path / "inst" / "kbot"
+    product.mkdir(parents=True)
 
-        assert target.is_symlink()
-        assert target.resolve() == source.resolve()
+    utils.setup_products(tmp_path / "work", [product])
 
+    assert compare("eq", (tmp_path / "work" / "products" / "kbot").readlink(), product)
 
-class TestCopySource:
-    def test_creates_real_directory_for_dir_source(self, tmp_path: Path) -> None:
-        source = tmp_path / "source_dir"
-        source.mkdir()
-        target = tmp_path / "target_dir"
 
-        copy_source(source, target)
+def test_setupproducts_valid_keeps_existing_target(tmp_path: Path) -> None:
+    """It leaves an existing products/<name> entry untouched."""
+    existing = tmp_path / "work" / "products" / "kbot"
+    existing.mkdir(parents=True)
 
-        assert target.is_dir()
-        assert not target.is_symlink()
+    utils.setup_products(tmp_path / "work", [tmp_path / "inst" / "kbot"])
 
-    def test_copies_file_without_variables(self, tmp_path: Path) -> None:
-        source = tmp_path / "source.txt"
-        source.write_text("hello __KBOT_HOME__")
-        target = tmp_path / "nested" / "target.txt"
+    assert compare("eq", existing.is_symlink(), False)
 
-        copy_source(source, target)
 
-        assert target.read_text() == "hello __KBOT_HOME__"
-        assert not target.is_symlink()
+def test_setupproducts_valid_keeps_existing_broken_link(tmp_path: Path) -> None:
+    """It leaves an existing broken symlink untouched."""
+    products = tmp_path / "work" / "products"
+    products.mkdir(parents=True)
+    link = products / "kbot"
+    link.symlink_to(tmp_path / "gone")
 
-    def test_renders_variables_when_provided(self, tmp_path: Path) -> None:
-        source = tmp_path / "source.txt"
-        source.write_text("home=__KBOT_HOME__")
-        target = tmp_path / "target.txt"
+    utils.setup_products(tmp_path / "work", [tmp_path / "inst" / "kbot"])
 
-        copy_source(source, target, variables={"__KBOT_HOME__": "/work"})
+    assert compare("eq", link.readlink(), tmp_path / "gone")
 
-        assert target.read_text() == "home=/work"
 
-    def test_skips_dangling_symlink(self, tmp_path: Path) -> None:
-        source = tmp_path / "marked"
-        source.symlink_to("/home/runner/work/kbot/build/marked.js")
-        target = tmp_path / "work" / "marked"
+# --- _load_registry_entries ---
+def test_loadregistryentries_valid_skips_product_without_description(tmp_path: Path, mock_product) -> None:
+    """It ignores a product root without description.xml."""
+    (tmp_path / "kbot").mkdir()
 
-        copy_source(source, target)
+    assert compare("eq", utils._load_registry_entries([tmp_path / "kbot"]), {})  # noqa: SLF001
 
-        assert not target.exists()
-        assert not target.is_symlink()
 
+def test_loadregistryentries_valid_adds_path_and_description(tmp_path: Path, mock_product) -> None:
+    """It records the product root and description paths."""
+    _write(tmp_path / "kbot" / "description.xml")
 
-class TestIterSources:
-    def test_recursive_yields_nested_files(self, tmp_path: Path) -> None:
-        (tmp_path / "sub").mkdir()
-        (tmp_path / "top.py").write_text("a")
-        (tmp_path / "sub" / "nested.py").write_text("b")
+    entries = utils._load_registry_entries([tmp_path / "kbot"])  # noqa: SLF001
 
-        rule = _rule(recursive=True)
-        results = {p.name for p in iter_sources(tmp_path, rule)}
+    assert compare(
+        "eq",
+        entries["kbot"],
+        {
+            "name": "kbot",
+            "parents": [],
+            "build": "",
+            "path": str((tmp_path / "kbot").absolute()),
+            "description": str((tmp_path / "kbot" / "description.xml").absolute()),
+        },
+    )
 
-        assert "top.py" in results
-        assert "nested.py" in results
-        assert "sub" in results
-
-    def test_non_recursive_yields_top_level_only(self, tmp_path: Path) -> None:
-        (tmp_path / "sub").mkdir()
-        (tmp_path / "top.py").write_text("a")
-        (tmp_path / "sub" / "nested.py").write_text("b")
-
-        rule = _rule(recursive=False)
-        results = {p.name for p in iter_sources(tmp_path, rule)}
-
-        assert results == {"top.py", "sub"}
-
-    def test_filters_with_includes(self, tmp_path: Path) -> None:
-        (tmp_path / "a.py").write_text("a")
-        (tmp_path / "b.txt").write_text("b")
-
-        rule = _rule(recursive=False, includes=["*.py"])
-        results = {p.name for p in iter_sources(tmp_path, rule)}
-
-        assert results == {"a.py"}
-
-
-class TestApplyRule:
-    def test_skips_when_source_root_missing(self, tmp_path: Path) -> None:
-        product_root = tmp_path / "product"
-        work_root = tmp_path / "work"
-        rule = _rule(source=Path("missing"))
-
-        apply_rule(product_root, work_root, rule, runtime_variables={})
-
-        assert not work_root.exists()
-
-    def test_links_matching_files(self, tmp_path: Path) -> None:
-        product_root = tmp_path / "product"
-        (product_root / "core").mkdir(parents=True)
-        source_file = product_root / "core" / "a.py"
-        source_file.write_text("data")
-        work_root = tmp_path / "work"
-
-        rule = _rule(source=Path("core"), action=RuleAction.LINK)
-        apply_rule(product_root, work_root, rule, runtime_variables={})
-
-        target = work_root / "core" / "a.py"
-        assert target.is_symlink()
-
-    def test_links_top_level_file_matched_by_double_star_includes(
-        self, tmp_path: Path
-    ) -> None:
-        """Regression: rules like conf/rules.json's `core/python` -> `**/*.py`.
-
-        must also link top-level product files (e.g. `core/python/Bot.py`),
-        not just files nested in subdirectories.
-        """
-        product_root = tmp_path / "product"
-        (product_root / "core" / "python").mkdir(parents=True)
-        source_file = product_root / "core" / "python" / "Bot.py"
-        source_file.write_text("data")
-        work_root = tmp_path / "work"
-
-        rule = _rule(
-            source=Path("core/python"),
-            action=RuleAction.LINK,
-            includes=["**/*.py", "**/*.so"],
-        )
-        apply_rule(product_root, work_root, rule, runtime_variables={})
-
-        target = work_root / "core" / "python" / "Bot.py"
-        assert target.is_symlink()
-        assert target.resolve() == source_file.resolve()
-
-    def test_copies_matching_files_with_placeholders(self, tmp_path: Path) -> None:
-        product_root = tmp_path / "product"
-        (product_root / "core").mkdir(parents=True)
-        source_file = product_root / "core" / "conf.txt"
-        source_file.write_text("home=__KBOT_HOME__")
-        work_root = tmp_path / "work"
-
-        rule = _rule(
-            source=Path("core"),
-            action=RuleAction.COPY,
-            placeholders=["__KBOT_HOME__"],
-        )
-        apply_rule(
-            product_root,
-            work_root,
-            rule,
-            runtime_variables={"__KBOT_HOME__": "/work"},
-        )
-
-        target = work_root / "core" / "conf.txt"
-        assert target.read_text() == "home=/work"
-
-    def test_skips_target_that_already_exists(self, tmp_path: Path) -> None:
-        product_root = tmp_path / "product"
-        (product_root / "core").mkdir(parents=True)
-        source_file = product_root / "core" / "a.py"
-        source_file.write_text("new")
-        work_root = tmp_path / "work"
-        existing_target = work_root / "core" / "a.py"
-        existing_target.parent.mkdir(parents=True)
-        existing_target.write_text("existing")
-
-        rule = _rule(source=Path("core"), action=RuleAction.COPY)
-        apply_rule(product_root, work_root, rule, runtime_variables={})
-
-        assert existing_target.read_text() == "existing"
-
-    def test_uses_target_path_override(self, tmp_path: Path) -> None:
-        product_root = tmp_path / "product"
-        (product_root / "core").mkdir(parents=True)
-        (product_root / "core" / "a.py").write_text("data")
-        work_root = tmp_path / "work"
-
-        rule = _rule(
-            source=Path("core"), target=Path("elsewhere"), action=RuleAction.LINK
-        )
-        apply_rule(product_root, work_root, rule, runtime_variables={})
-
-        assert (work_root / "elsewhere" / "a.py").is_symlink()
-        assert not (work_root / "core").exists()
-
-    @staticmethod
-    def _copy_setup(tmp_path: Path, source_text: str, target_text: str) -> tuple[Path, Path, Path]:
-        product_root = tmp_path / "product"
-        (product_root / "core").mkdir(parents=True)
-        source_file = product_root / "core" / "a.py"
-        source_file.write_text(source_text)
-        work_root = tmp_path / "work"
-        target = work_root / "core" / "a.py"
-        target.parent.mkdir(parents=True)
-        target.write_text(target_text)
-        return product_root, work_root, target
-
-    def test_refresh_rewrites_outdated_copy(self, tmp_path: Path) -> None:
-        product_root, work_root, target = self._copy_setup(tmp_path, "new", "old")
-
-        rule = _rule(source=Path("core"), action=RuleAction.COPY, refresh=True)
-        apply_rule(product_root, work_root, rule, runtime_variables={})
-
-        assert target.read_text() == "new"
-        assert not target.is_symlink()
-
-    def test_refresh_replaces_symlink_target_without_touching_source(self, tmp_path: Path) -> None:
-        product_root = tmp_path / "product"
-        (product_root / "core").mkdir(parents=True)
-        source_file = product_root / "core" / "a.py"
-        source_file.write_text("src")
-        work_root = tmp_path / "work"
-        target = work_root / "core" / "a.py"
-        target.parent.mkdir(parents=True)
-        target.symlink_to(source_file)
-
-        rule = _rule(
-            source=Path("core"),
-            action=RuleAction.COPY,
-            placeholders=["__KBOT_HOME__"],
-            refresh=True,
-        )
-        apply_rule(product_root, work_root, rule, runtime_variables={"__KBOT_HOME__": "/work"})
-
-        assert not target.is_symlink()
-        assert target.read_text() == "src"
-        assert source_file.read_text() == "src"
-
-    def test_refresh_compares_rendered_placeholders(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        product_root, work_root, target = self._copy_setup(tmp_path, "home=__KBOT_HOME__", "home=/work")
-
-        def _no_prompt(_prompt: str) -> str:
-            raise AssertionError("up-to-date rendered copy must not prompt")
-
-        monkeypatch.setattr("builtins.input", _no_prompt)
-
-        rule = _rule(
-            source=Path("core"),
-            action=RuleAction.COPY,
-            placeholders=["__KBOT_HOME__"],
-            refresh=True,
-        )
-        apply_rule(
-            product_root,
-            work_root,
-            rule,
-            runtime_variables={"__KBOT_HOME__": "/work"},
-            interactive=True,
-        )
-
-        assert target.read_text() == "home=/work"
-
-    def test_refresh_interactive_refusal_keeps_copy(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        product_root, work_root, target = self._copy_setup(tmp_path, "new", "old")
-        monkeypatch.setattr("builtins.input", lambda _prompt: "n")
-
-        rule = _rule(source=Path("core"), action=RuleAction.COPY, refresh=True)
-        apply_rule(product_root, work_root, rule, runtime_variables={}, interactive=True)
-
-        assert target.read_text() == "old"
-
-    def test_claimed_target_not_refreshed_by_later_product(self, tmp_path: Path) -> None:
-        products = []
-        for name, text in (("product1", "first"), ("product2", "second")):
-            root = tmp_path / name
-            (root / "core").mkdir(parents=True)
-            (root / "core" / "a.py").write_text(text)
-            products.append(root)
-        work_root = tmp_path / "work"
-        rules = [_rule(source=Path("core"), action=RuleAction.COPY, refresh=True)]
-
-        for _ in range(2):
-            claimed: set[Path] = set()
-            for product_root in products:
-                apply_rules(product_root, work_root, rules, runtime_variables={}, claimed=claimed)
-
-            assert (work_root / "core" / "a.py").read_text() == "first"
-
-
-def test_apply_rules_applies_every_rule(tmp_path: Path) -> None:
-    product_root = tmp_path / "product"
-    (product_root / "core").mkdir(parents=True)
-    (product_root / "core" / "a.py").write_text("a")
-    (product_root / "rest").mkdir(parents=True)
-    (product_root / "rest" / "b.py").write_text("b")
+
+def test_loadregistryentries_valid_merges_description_json(tmp_path: Path, mock_product) -> None:
+    """It merges description.json over description.xml when present."""
+    _write(tmp_path / "kbot" / "description.xml")
+    _write(tmp_path / "kbot" / "description.json")
+
+    utils._load_registry_entries([tmp_path / "kbot"])  # noqa: SLF001
+
+    mock_product.merge.assert_called_once_with(ANY, ANY)
+
+
+def test_loadregistryentries_valid_first_product_wins_on_duplicate_name(tmp_path: Path, mock_product) -> None:
+    """It keeps the first entry when two products share a name."""
+    _write(tmp_path / "a" / "kbot" / "description.xml")
+    _write(tmp_path / "b" / "kbot" / "description.xml")
+
+    entries = utils._load_registry_entries([tmp_path / "a" / "kbot", tmp_path / "b" / "kbot"])  # noqa: SLF001
+
+    assert compare("eq", entries["kbot"]["path"], str((tmp_path / "a" / "kbot").absolute()))
+
+
+# --- _order_registry_entries ---
+@pytest.mark.parametrize(
+    ("parents", "expected"),
+    [
+        pytest.param({"kbot": []}, ["kbot"], id="single"),
+        pytest.param({"app": ["lib"], "lib": ["kbot"], "kbot": []}, ["app", "lib", "kbot"], id="chain"),
+        pytest.param(
+            {"app": ["a", "b"], "a": ["kbot"], "b": ["kbot"], "kbot": []},
+            ["app", "b", "a", "kbot"],
+            id="diamond",
+        ),
+        pytest.param({"x": [], "y": []}, ["y", "x"], id="several-roots"),
+        pytest.param({"app": ["ghost"]}, ["app"], id="missing-parent"),
+    ],
+)
+def test_orderregistryentries_valid_orders_children_first(parents, expected) -> None:
+    """It orders products children first, parents last."""
+    entries = {name: {"parents": value} for name, value in parents.items()}
+
+    assert compare("eq", utils._order_registry_entries(entries), expected)  # noqa: SLF001
+
+
+@pytest.mark.parametrize(
+    "parents",
+    [
+        pytest.param({"a": ["b"], "b": ["a"]}, id="two-cycle"),
+        pytest.param({"root": ["a"], "a": ["b"], "b": ["a"]}, id="cycle-below-root"),
+    ],
+)
+def test_orderregistryentries_invalid_circular_dependency_raises(parents) -> None:
+    """It rejects circular product dependencies."""
+    entries = {name: {"parents": value} for name, value in parents.items()}
+
+    with pytest.raises(ValueError):
+        utils._order_registry_entries(entries)  # noqa: SLF001
+
+
+# --- setup_products_registry ---
+def test_setupproductsregistry_valid_writes_entries_in_pipeline_order(tmp_path: Path, mocker) -> None:
+    """It writes var/products.json with the entries in pipeline order."""
+    mocker.patch("workarea.utils._load_registry_entries", autospec=True, return_value={"kbot": {"n": 1}, "app": {"n": 2}})
+    mocker.patch("workarea.utils._order_registry_entries", autospec=True, return_value=["app", "kbot"])
+
+    utils.setup_products_registry(tmp_path, [])
+
+    assert compare("eq", (tmp_path / "var" / "products.json").read_text(), '[\n    {\n        "n": 2\n    },\n    {\n        "n": 1\n    }\n]')
+
+
+def test_setupproductsregistry_valid_build_is_the_description_xml_string(tmp_path: Path) -> None:
+    """kbot formats 'build' into SQL for a local site: it must not be the installer's build record."""
+    installer = tmp_path / "installer"
+    site = _write(installer / "site" / "description.xml", '<product name="site" version="" build="" date="" type="site"/>')
+    kbot = _write(
+        installer / "kbot" / "description.xml", '<product name="kbot" version="2026.01" build="b42" type="framework"/>'
+    )
+    _write(
+        installer / "kbot" / "description.json",
+        json.dumps({"name": "kbot", "version": "2026.01", "build": {"commit": "c0ffee", "branch": "dev"}}),
+    )
+
+    utils.setup_products_registry(tmp_path / "work", [site.parent, kbot.parent])
+
+    registry = json.loads((tmp_path / "work" / "var" / "products.json").read_text())
+    assert compare("eq", {entry["name"]: entry["build"] for entry in registry}, {"site": "", "kbot": "b42"})
+
+
+def test_setupproductsregistry_invalid_circular_dependency_raises(tmp_path: Path, mocker) -> None:
+    """It propagates the circular dependency error."""
+    mocker.patch("workarea.utils._load_registry_entries", autospec=True, return_value={})
+    mocker.patch("workarea.utils._order_registry_entries", autospec=True, side_effect=ValueError)
+
+    with pytest.raises(ValueError):
+        utils.setup_products_registry(tmp_path, [])
+
+
+# --- thirdparty static ---
+@pytest.mark.parametrize(
+    ("function", "package"),
+    [
+        pytest.param(utils.setup_drf_yasg_static, "drf_yasg", id="yasg"),
+        pytest.param(utils.setup_drf_spectacular_static, "drf_spectacular_sidecar", id="spectacular"),
+    ],
+)
+def test_setupdrfstatic_valid_delegates_with_package(mocker, function, package) -> None:
+    """It links the static assets of its package."""
+    mock_setup = mocker.patch("workarea.utils._setup_thirdparty_static", autospec=True)
+
+    function(Path("w"), Path("i"))
+
+    mock_setup.assert_called_once_with(Path("w"), Path("i"), package)
+
+
+def test_setupthirdpartystatic_valid_links_static_directory(tmp_path: Path, site_packages) -> None:
+    """It symlinks the package's static directory into ui/web/static."""
+    static = site_packages / "pkg" / "static"
+    static.mkdir(parents=True)
+
+    utils._setup_thirdparty_static(tmp_path / "work", tmp_path / "inst", "pkg")  # noqa: SLF001
+
+    assert compare("eq", (tmp_path / "work" / "ui" / "web" / "static").readlink(), static)
+
+
+def test_setupthirdpartystatic_valid_missing_static_does_nothing(tmp_path: Path, site_packages) -> None:
+    """It does nothing when the package has no static directory."""
+    utils._setup_thirdparty_static(tmp_path / "work", tmp_path / "inst", "pkg")  # noqa: SLF001
+
+    assert compare("eq", (tmp_path / "work").exists(), False)
+
+
+def test_setupthirdpartystatic_valid_existing_target_is_kept(tmp_path: Path, site_packages) -> None:
+    """It keeps an existing ui/web/static."""
+    (site_packages / "pkg" / "static").mkdir(parents=True)
+    existing = tmp_path / "work" / "ui" / "web" / "static"
+    existing.mkdir(parents=True)
+
+    utils._setup_thirdparty_static(tmp_path / "work", tmp_path / "inst", "pkg")  # noqa: SLF001
+
+    assert compare("eq", existing.is_symlink(), False)
+
+
+def test_setupthirdpartystatic_valid_unresolved_site_packages_does_nothing(tmp_path: Path, mocker) -> None:
+    """It does nothing when the 3rdparty interpreter cannot be resolved."""
+    mocker.patch("workarea.utils.resolve_site_packages_dir", autospec=True, return_value=None)
+
+    utils._setup_thirdparty_static(tmp_path / "work", tmp_path / "inst", "pkg")  # noqa: SLF001
+
+    assert compare("eq", (tmp_path / "work").exists(), False)
+
+
+# --- cleanup_unused_tests_dir ---
+def test_cleanupunusedtestsdir_valid_removes_unused_directory(tmp_path: Path) -> None:
+    """It removes the workarea tests directory when no product has one."""
+    _write(tmp_path / "work" / "tests" / "f")
+    (tmp_path / "prod").mkdir()
+
+    utils.cleanup_unused_tests_dir(tmp_path / "work", [tmp_path / "prod"], interactive=False)
+
+    assert compare("eq", (tmp_path / "work" / "tests").exists(), False)
+
+
+def test_cleanupunusedtestsdir_valid_keeps_directory_used_by_a_product(tmp_path: Path) -> None:
+    """It keeps the tests directory when a product has its own."""
+    _write(tmp_path / "work" / "tests" / "f")
+    (tmp_path / "prod" / "tests").mkdir(parents=True)
+
+    utils.cleanup_unused_tests_dir(tmp_path / "work", [tmp_path / "prod"], interactive=False)
+
+    assert compare("eq", (tmp_path / "work" / "tests").exists(), True)
+
+
+def test_cleanupunusedtestsdir_valid_missing_directory_does_nothing(tmp_path: Path, mock_prompter) -> None:
+    """It does nothing, and never prompts, without a tests directory."""
+    utils.cleanup_unused_tests_dir(tmp_path / "work", [], interactive=True)
+
+    mock_prompter.ask_yn.assert_not_called()
+
+
+def test_cleanupunusedtestsdir_valid_interactive_accepted_removes_directory(tmp_path: Path, mock_prompter) -> None:
+    """It removes the directory when the user agrees."""
+    _write(tmp_path / "work" / "tests" / "f")
+
+    utils.cleanup_unused_tests_dir(tmp_path / "work", [], interactive=True)
+
+    assert compare("eq", (tmp_path / "work" / "tests").exists(), False)
+
+
+def test_cleanupunusedtestsdir_valid_interactive_declined_keeps_directory(tmp_path: Path, mock_prompter) -> None:
+    """It keeps the directory when the user declines."""
+    mock_prompter.ask_yn.return_value = False
+    _write(tmp_path / "work" / "tests" / "f")
+
+    utils.cleanup_unused_tests_dir(tmp_path / "work", [], interactive=True)
+
+    assert compare("eq", (tmp_path / "work" / "tests").exists(), True)
+
+
+# --- runtime_variables ---
+@pytest.mark.parametrize(
+    ("key", "expected"),
+    [
+        pytest.param("__KBOT_USER__", "bob", id="user"),
+        pytest.param("__KBOT_HOME__", None, id="home"),
+    ],
+)
+def test_runtimevariables_valid_builds_placeholders(tmp_path: Path, mocker, key, expected) -> None:
+    """It maps the placeholders to the resolved work root and the current user."""
+    mocker.patch("workarea.utils.getpass", autospec=True).getuser.return_value = "bob"
+
+    assert compare("eq", utils.runtime_variables(tmp_path)[key], expected or str(tmp_path.resolve()))
+
+
+# --- clear_workarea ---
+def test_clearworkarea_valid_removes_every_child(populated_work: Path) -> None:
+    """It removes every file, directory and symlink under the root."""
+    utils.clear_workarea(populated_work)
+
+    assert compare("eq", list(populated_work.iterdir()), [])
+
+
+def test_clearworkarea_valid_keeps_the_root(populated_work: Path) -> None:
+    """It keeps the work root itself."""
+    utils.clear_workarea(populated_work)
+
+    assert compare("eq", populated_work.is_dir(), True)
+
+
+def test_clearworkarea_valid_does_not_follow_symlinks(populated_work: Path) -> None:
+    """It removes a symlink without deleting what it points to."""
+    utils.clear_workarea(populated_work)
+
+    assert compare("eq", (populated_work.parent / "outside").is_dir(), True)
+
+
+def test_clearworkarea_valid_keeps_named_entries(tmp_path: Path) -> None:
+    """It keeps the named top-level entries, content included, and nothing else."""
     work_root = tmp_path / "work"
+    _write(work_root / "var" / "storage" / "x.pdf", "indexed")
+    (work_root / "bin").mkdir()
+    _write(work_root / "var.txt", "not var")
 
-    rules = [
-        _rule(source=Path("core"), action=RuleAction.LINK),
-        _rule(source=Path("rest"), action=RuleAction.COPY),
-    ]
+    utils.clear_workarea(work_root, keep={"var"})
 
-    apply_rules(product_root, work_root, rules, runtime_variables={})
-
-    assert (work_root / "core" / "a.py").is_symlink()
-    assert (work_root / "rest" / "b.py").read_text() == "b"
-
-
-class TestSetupKbotConf:
-    def test_creates_conf_file(self, tmp_path: Path) -> None:
-        setup_kbot_conf(tmp_path)
-
-        conf_path = tmp_path / "conf" / "kbot.conf"
-        assert conf_path.exists()
-        assert "Kbot configuration file" in conf_path.read_text()
-
-    def test_does_not_overwrite_existing_file(self, tmp_path: Path) -> None:
-        conf_path = tmp_path / "conf" / "kbot.conf"
-        conf_path.parent.mkdir(parents=True)
-        conf_path.write_text("custom content")
-
-        setup_kbot_conf(tmp_path)
-
-        assert conf_path.read_text() == "custom content"
-
-
-def test_setup_runtime_dirs_creates_expected_tree(tmp_path: Path) -> None:
-    setup_runtime_dirs(tmp_path)
-
-    for relative in [
-        "logs/httpd",
-        "var/pkl",
-        "var/pkl/storage",
-        "var/pkl/test_results",
-        "var/cache",
-    ]:
-        assert (tmp_path / relative).is_dir()
-
-
-class TestSetupProducts:
-    def test_symlinks_each_product(self, tmp_path: Path) -> None:
-        product = tmp_path / "installer" / "kbot"
-        product.mkdir(parents=True)
-        work_root = tmp_path / "work"
-
-        setup_products(work_root, [product])
-
-        link = work_root / "products" / "kbot"
-        assert link.is_symlink()
-        assert link.resolve() == product.resolve()
-
-    def test_skips_when_target_already_exists(self, tmp_path: Path) -> None:
-        product = tmp_path / "installer" / "kbot"
-        product.mkdir(parents=True)
-        work_root = tmp_path / "work"
-        existing = work_root / "products" / "kbot"
-        existing.mkdir(parents=True)
-
-        setup_products(work_root, [product])
-
-        assert existing.is_dir()
-        assert not existing.is_symlink()
-
-
-def _write_product(installer_root: Path, name: str, parents: list[str] | None = None) -> Path:
-    product_root = installer_root / name
-    product_root.mkdir(parents=True)
-    parents_xml = "".join(f'<parent name="{parent}"/>' for parent in parents or [])
-    (product_root / "description.xml").write_text(
-        f'<product name="{name}" version="2026.01" build="" date="" type="solution">'
-        f"<parents>{parents_xml}</parents></product>"
-    )
-    return product_root
-
-
-def _read_registry(work_root: Path) -> list[dict[str, object]]:
-    return json.loads((work_root / "var" / "products.json").read_text(encoding="utf-8"))
-
-
-class TestSetupProductsRegistry:
-    def test_lists_products_children_first_like_legacy_deps(self, tmp_path: Path) -> None:
-        """Order must match the legacy utils/deps.py output: first kbot.env defining a variable wins."""
-        installer = tmp_path / "installer"
-        roots = [
-            _write_product(installer, "site", ["keys", "customer"]),
-            _write_product(installer, "customer", ["gsuite", "easyvista"]),
-            _write_product(installer, "easyvista", ["ithd"]),
-            _write_product(installer, "gsuite", ["ithd"]),
-            _write_product(installer, "ithd", ["kbot"]),
-            _write_product(installer, "keys", ["kbot"]),
-            _write_product(installer, "kbot", ["kbot_installer", "3rdparty"]),
-            _write_product(installer, "3rdparty"),
-            _write_product(installer, "kbot_installer"),
-        ]
-        work_root = tmp_path / "work"
-
-        setup_products_registry(work_root, sorted(roots))
-
-        assert [entry["name"] for entry in _read_registry(work_root)] == [
-            "site",
-            "customer",
-            "easyvista",
-            "gsuite",
-            "ithd",
-            "keys",
-            "kbot",
-            "3rdparty",
-            "kbot_installer",
-        ]
-
-    def test_entry_has_path_description_and_merged_json(self, tmp_path: Path) -> None:
-        product_root = _write_product(tmp_path / "installer", "kbot")
-        (product_root / "description.json").write_text(
-            json.dumps({"name": "kbot", "version": "2026.01", "date": "2026/09/25", "type": "solution"})
-        )
-        work_root = tmp_path / "work"
-
-        setup_products_registry(work_root, [product_root])
-
-        [entry] = _read_registry(work_root)
-        assert entry["path"] == str(product_root)
-        assert entry["description"] == str(product_root / "description.xml")
-        assert entry["date"] == "2026/09/25"
-        assert entry["parents"] == []
-
-    def test_ignores_roots_without_description_and_missing_parents(self, tmp_path: Path) -> None:
-        installer = tmp_path / "installer"
-        product_root = _write_product(installer, "site", ["not_installed"])
-        (installer / "no_description").mkdir()
-        work_root = tmp_path / "work"
-
-        setup_products_registry(work_root, [installer / "no_description", product_root])
-
-        assert [entry["name"] for entry in _read_registry(work_root)] == ["site"]
-
-    def test_overwrites_existing_registry(self, tmp_path: Path) -> None:
-        product_root = _write_product(tmp_path / "installer", "kbot")
-        work_root = tmp_path / "work"
-        (work_root / "var").mkdir(parents=True)
-        (work_root / "var" / "products.json").write_text("[]")
-
-        setup_products_registry(work_root, [product_root])
-
-        assert [entry["name"] for entry in _read_registry(work_root)] == ["kbot"]
-
-    def test_raises_on_circular_dependencies(self, tmp_path: Path) -> None:
-        installer = tmp_path / "installer"
-        roots = [_write_product(installer, "a", ["b"]), _write_product(installer, "b", ["a"])]
-
-        with pytest.raises(ValueError, match="Circular product dependency"):
-            setup_products_registry(tmp_path / "work", roots)
-
-    def test_build_is_the_description_xml_string(self, tmp_path: Path) -> None:
-        """kbot formats 'build' into SQL for a local site: it must not be the installer's build record."""
-        installer = tmp_path / "installer"
-        site = installer / "site"
-        site.mkdir(parents=True)
-        (site / "description.xml").write_text('<product name="site" version="" build="" date="" type="site"/>')
-        kbot = installer / "kbot"
-        kbot.mkdir()
-        (kbot / "description.xml").write_text('<product name="kbot" version="2026.01" build="b42" type="framework"/>')
-        (kbot / "description.json").write_text(
-            json.dumps({"name": "kbot", "version": "2026.01", "build": {"commit": "c0ffee", "branch": "dev"}})
-        )
-        work_root = tmp_path / "work"
-
-        setup_products_registry(work_root, [site, kbot])
-
-        assert {entry["name"]: entry["build"] for entry in _read_registry(work_root)} == {"site": "", "kbot": "b42"}
-
-
-def _write_versions_env(installer_root: Path) -> Path:
-    thirdparty = installer_root / "3rdparty"
-    thirdparty.mkdir(parents=True, exist_ok=True)
-    (thirdparty / "versions.env").write_text(
-        "PYTHON_VERSION=3.10.15\n"
-        "PYTHON_MAJOR_VERSION=3.10\n"
-        "THIRDPARTY_PATH=${THIRDPARTY_HOME}\n"
-        "PYTHON_DIR=${THIRDPARTY_PATH}/Python-${PYTHON_VERSION}\n",
-        encoding="utf-8",
-    )
-    return thirdparty / "Python-3.10.15" / "lib" / "python3.10" / "site-packages"
-
-
-class TestSetupDrfYasgStatic:
-    def test_symlinks_static_dir_when_source_exists(self, tmp_path: Path) -> None:
-        site_packages = _write_versions_env(tmp_path)
-        fake_static = site_packages / "drf_yasg" / "static"
-        fake_static.mkdir(parents=True)
-
-        work_root = tmp_path / "work"
-        setup_drf_yasg_static(work_root, tmp_path)
-
-        link = work_root / "ui" / "web" / "static"
-        assert link.is_symlink()
-        assert link.resolve() == fake_static.resolve()
-
-    def test_noop_when_source_missing(self, tmp_path: Path) -> None:
-        _write_versions_env(tmp_path)
-
-        work_root = tmp_path / "work"
-        setup_drf_yasg_static(work_root, tmp_path)
-
-        assert not (work_root / "ui").exists()
-
-    def test_noop_when_target_already_exists(self, tmp_path: Path) -> None:
-        site_packages = _write_versions_env(tmp_path)
-        (site_packages / "drf_yasg" / "static").mkdir(parents=True)
-
-        work_root = tmp_path / "work"
-        existing = work_root / "ui" / "web" / "static"
-        existing.mkdir(parents=True)
-
-        setup_drf_yasg_static(work_root, tmp_path)
-
-        assert existing.is_dir()
-        assert not existing.is_symlink()
-
-    def test_noop_when_versions_env_missing(self, tmp_path: Path) -> None:
-        work_root = tmp_path / "work"
-        setup_drf_yasg_static(work_root, tmp_path)
-
-        assert not (work_root / "ui").exists()
-
-
-class TestCleanupUnusedTestsDir:
-    def test_removes_tests_dir_when_unused(self, tmp_path: Path) -> None:
-        tests_dir = tmp_path / "tests"
-        tests_dir.mkdir()
-
-        cleanup_unused_tests_dir(tmp_path, [tmp_path / "product"], interactive=False)
-
-        assert not tests_dir.exists()
-
-    def test_does_nothing_when_tests_dir_does_not_exist(self, tmp_path: Path) -> None:
-        """No-op (and no crash) when the workarea never had a 'tests' directory."""
-        cleanup_unused_tests_dir(tmp_path, [tmp_path / "product"], interactive=False)
-
-        assert not (tmp_path / "tests").exists()
-
-    def test_keeps_tests_dir_when_a_product_uses_it(self, tmp_path: Path) -> None:
-        tests_dir = tmp_path / "tests"
-        tests_dir.mkdir()
-        product_root = tmp_path / "product"
-        (product_root / "tests").mkdir(parents=True)
-
-        cleanup_unused_tests_dir(tmp_path, [product_root], interactive=False)
-
-        assert tests_dir.exists()
-
-    def test_interactive_removes_on_confirmation(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        tests_dir = tmp_path / "tests"
-        tests_dir.mkdir()
-        monkeypatch.setattr("builtins.input", lambda _prompt: "y")
-
-        cleanup_unused_tests_dir(tmp_path, [], interactive=True)
-
-        assert not tests_dir.exists()
-
-    def test_interactive_removes_on_empty_answer(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Pressing Enter accepts the [Y/n] default."""
-        tests_dir = tmp_path / "tests"
-        tests_dir.mkdir()
-        monkeypatch.setattr("builtins.input", lambda _prompt: "")
-
-        cleanup_unused_tests_dir(tmp_path, [], interactive=True)
-
-        assert not tests_dir.exists()
-
-    def test_interactive_keeps_on_refusal(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        tests_dir = tmp_path / "tests"
-        tests_dir.mkdir()
-        monkeypatch.setattr("builtins.input", lambda _prompt: "n")
-
-        cleanup_unused_tests_dir(tmp_path, [], interactive=True)
-
-        assert tests_dir.exists()
-
-
-class TestClearWorkarea:
-    def test_removes_files_symlinks_and_directories(self, tmp_path: Path) -> None:
-        work_root = tmp_path / "work"
-        work_root.mkdir()
-        (work_root / "file.txt").write_text("data")
-        (work_root / "a_dir").mkdir()
-        (work_root / "a_dir" / "nested.txt").write_text("nested")
-        target = tmp_path / "link_target.txt"
-        target.write_text("target")
-        (work_root / "link").symlink_to(target)
-
-        clear_workarea(work_root)
-
-        assert work_root.exists()
-        assert list(work_root.iterdir()) == []
-        assert target.exists()  # symlink target itself is untouched
-
-    def test_keeps_named_entries(self, tmp_path: Path) -> None:
-        work_root = tmp_path / "work"
-        (work_root / "var" / "storage").mkdir(parents=True)
-        (work_root / "var" / "storage" / "x.pdf").write_text("indexed")
-        (work_root / "bin").mkdir()
-        (work_root / "var.txt").write_text("not var")
-
-        clear_workarea(work_root, keep={"var"})
-
-        assert [p.name for p in work_root.iterdir()] == ["var"]
-        assert (work_root / "var" / "storage" / "x.pdf").read_text() == "indexed"
-
-
-class TestRepairBrokenLinks:
-    def test_removes_only_broken_symlinks(self, tmp_path: Path) -> None:
-        work_root = tmp_path / "work"
-        work_root.mkdir()
-        valid_target = work_root / "target.txt"
-        valid_target.write_text("data")
-        valid_link = work_root / "valid_link"
-        valid_link.symlink_to(valid_target)
-        broken_link = work_root / "broken_link"
-        broken_link.symlink_to(work_root / "missing")
-        regular_file = work_root / "regular.txt"
-        regular_file.write_text("data")
-
-        repair_broken_links(work_root.rglob("*"))
-
-        assert not broken_link.exists()
-        assert valid_link.is_symlink()
-        assert regular_file.exists()
-
-    def test_interactive_keeps_link_on_refusal(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        work_root = tmp_path / "work"
-        work_root.mkdir()
-        broken_link = work_root / "broken_link"
-        broken_link.symlink_to(work_root / "missing")
-        monkeypatch.setattr("builtins.input", lambda _prompt: "n")
-
-        repair_broken_links(work_root.rglob("*"), interactive=True)
-
-        assert broken_link.is_symlink()
-
-    def test_interactive_removes_link_on_confirmation(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        work_root = tmp_path / "work"
-        work_root.mkdir()
-        broken_link = work_root / "broken_link"
-        broken_link.symlink_to(work_root / "missing")
-        monkeypatch.setattr("builtins.input", lambda _prompt: "y")
-
-        repair_broken_links(work_root.rglob("*"), interactive=True)
-
-        assert not broken_link.exists()
-
-    def test_interactive_removes_link_on_empty_answer(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Pressing Enter accepts the [Y/n] default."""
-        work_root = tmp_path / "work"
-        work_root.mkdir()
-        broken_link = work_root / "broken_link"
-        broken_link.symlink_to(work_root / "missing")
-        monkeypatch.setattr("builtins.input", lambda _prompt: "")
-
-        repair_broken_links(work_root.rglob("*"), interactive=True)
-
-        assert not broken_link.exists()
-
-
-class TestSetupDrfSpectacularStatic:
-    def test_symlinks_sidecar_static_dir(self, tmp_path: Path) -> None:
-        """drf_spectacular has no static dir: the assets ship in drf_spectacular_sidecar."""
-        site_packages = _write_versions_env(tmp_path)
-        (site_packages / "drf_spectacular").mkdir(parents=True)
-        sidecar_static = site_packages / "drf_spectacular_sidecar" / "static"
-        sidecar_static.mkdir(parents=True)
-
-        work_root = tmp_path / "work"
-        setup_drf_spectacular_static(work_root, tmp_path)
-
-        link = work_root / "ui" / "web" / "static"
-        assert link.is_symlink()
-        assert link.resolve() == sidecar_static.resolve()
-
-    def test_noop_when_sidecar_missing(self, tmp_path: Path) -> None:
-        site_packages = _write_versions_env(tmp_path)
-        (site_packages / "drf_spectacular").mkdir(parents=True)
-
-        work_root = tmp_path / "work"
-        setup_drf_spectacular_static(work_root, tmp_path)
-
-        assert not (work_root / "ui").exists()
+    assert compare("eq", sorted(p.relative_to(work_root).as_posix() for p in work_root.rglob("*")), ["var", "var/storage", "var/storage/x.pdf"])

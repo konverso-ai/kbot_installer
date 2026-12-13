@@ -1,46 +1,54 @@
 """Tests for credentials.s3_credentials module."""
 
 import pytest
+from pydantic import ValidationError
 
 from credentials.s3_credentials import S3Credentials
 from utils.utils_for_unit_tests import compare
 
 
-def test_missingenvvars_valid_always_empty(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Test missing_env_vars always reports nothing missing (default credentials)."""
-    monkeypatch.delenv("AWS_DEFAULT_REGION", raising=False)
-
-    creds = S3Credentials()
-    assert compare("eq", creds.missing_env_vars(), [])
-
-
-def test_regionname_valid_defaults_to_eu_west_1() -> None:
-    """Test region_name defaults to eu-west-1 when AWS_DEFAULT_REGION is unset."""
-    creds = S3Credentials()
-    assert compare("eq", creds.region_name, "eu-west-1")
-
-
-def test_regionname_valid_reads_env_var(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Test region_name is read from AWS_DEFAULT_REGION when set."""
-    monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-central-1")
-    creds = S3Credentials()
-    assert compare("eq", creds.region_name, "eu-central-1")
+@pytest.mark.parametrize(
+    ("attribute", "expected"),
+    [
+        pytest.param("region_name", "eu-west-1", id="region"),
+        pytest.param("endpoint_url", None, id="endpoint"),
+        pytest.param("max_pool_connections", 10, id="pool"),
+        pytest.param("retry_max_attempts", 3, id="retries"),
+    ],
+)
+def test_s3credentials_valid_defaults(attribute: str, expected: object) -> None:
+    """Test the default connection settings."""
+    assert compare("eq", getattr(S3Credentials(), attribute), expected)
 
 
-def test_endpointurl_valid_defaults_to_none() -> None:
-    """Test endpoint_url defaults to None when unset."""
-    creds = S3Credentials()
-    assert creds.endpoint_url is None
+def test_regionname_valid_read_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test the region is read from AWS_DEFAULT_REGION."""
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-2")
+
+    assert compare("eq", S3Credentials().region_name, "us-east-2")
 
 
-def test_poolandretry_valid_default_values() -> None:
-    """Test max_pool_connections and retry_max_attempts default values."""
-    creds = S3Credentials()
-    assert compare("eq", creds.max_pool_connections, 10)
-    assert compare("eq", creds.retry_max_attempts, 3)
+def test_endpointurl_valid_read_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test the endpoint is parsed as an HTTP URL."""
+    monkeypatch.setenv("ENDPOINT_URL", "http://minio:9000")
+
+    assert compare("eq", str(S3Credentials().endpoint_url), "http://minio:9000/")
 
 
-def test_storagekwargs_valid_always_empty() -> None:
-    """Test storage_kwargs always returns an empty dict (default credentials)."""
-    creds = S3Credentials()
-    assert compare("eq", creds.storage_kwargs(), {})
+@pytest.mark.parametrize("field", ["MAX_POOL_CONNECTIONS", "RETRY_MAX_ATTEMPTS"])
+def test_s3credentials_invalid_non_positive_count(monkeypatch: pytest.MonkeyPatch, field: str) -> None:
+    """Test counts below 1 are rejected."""
+    monkeypatch.setenv(field, "0")
+
+    with pytest.raises(ValidationError):
+        S3Credentials()
+
+
+def test_missingenvvars_valid_returns_empty() -> None:
+    """Test no environment variable is required."""
+    assert compare("eq", S3Credentials().missing_env_vars(), [])
+
+
+def test_storagekwargs_valid_returns_empty() -> None:
+    """Test no storage kwargs are added."""
+    assert compare("eq", S3Credentials().storage_kwargs(), {})

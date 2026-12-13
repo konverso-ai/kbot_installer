@@ -1,38 +1,41 @@
 """Tests for updatable.factory module."""
 
-from unittest.mock import MagicMock
-
 import pytest
+from pytest_mock import MockerFixture
 from updatable.factory import UpdatableName, add_updatable
-from updatable.interactive_updatable import InteractiveUpdatable
-from updatable.repair_updatable import RepairUpdatable
-from updatable.strict_updatable import StrictUpdatable
-
-
-def test_updatable_name_members() -> None:
-    assert UpdatableName.STRICT == "strict"
-    assert UpdatableName.SMOOTH == "smooth"
-    assert UpdatableName.REPAIR == "repair"
-    assert UpdatableName.INTERACTIVE == "interactive"
+from utils.utils_for_unit_tests import compare
 
 
 @pytest.mark.parametrize(
-    ("name", "expected_class"),
+    ("member", "expected"),
     [
-        (UpdatableName.STRICT.value, StrictUpdatable),
-        (UpdatableName.REPAIR.value, RepairUpdatable),
-        (UpdatableName.INTERACTIVE.value, InteractiveUpdatable),
+        (UpdatableName.STRICT, "strict"),
+        (UpdatableName.SMOOTH, "smooth"),
+        (UpdatableName.REPAIR, "repair"),
+        (UpdatableName.INTERACTIVE, "interactive"),
     ],
 )
-def test_add_updatable_builds_expected_class(name: str, expected_class: type) -> None:
-    workarea = MagicMock()
-
-    updatable = add_updatable(name=name, workarea=workarea)
-
-    assert isinstance(updatable, expected_class)
-    assert updatable.workarea is workarea
+def test_updatablename_valid_member_value(member: UpdatableName, expected: str) -> None:
+    assert compare("eq", member, expected)
 
 
-def test_add_updatable_raises_for_unknown_name() -> None:
+def test_addupdatable_valid_returns_factory_instance(mocker: MockerFixture) -> None:
+    built = object()
+    mocker.patch("updatable.factory.factory_method", autospec=True, return_value=built)
+
+    assert compare("is", add_updatable("strict", workarea="w"), built)
+
+
+def test_addupdatable_valid_delegates_to_factory_method(mocker: MockerFixture) -> None:
+    factory_method = mocker.patch("updatable.factory.factory_method", autospec=True)
+
+    add_updatable("strict", workarea="w")
+
+    factory_method.assert_called_once_with("strict", "updatable", workarea="w")
+
+
+def test_addupdatable_invalid_propagates_import_error(mocker: MockerFixture) -> None:
+    mocker.patch("updatable.factory.factory_method", autospec=True, side_effect=ImportError)
+
     with pytest.raises(ImportError):
-        add_updatable(name="unknown", workarea=MagicMock())
+        add_updatable("unknown")

@@ -7,23 +7,21 @@ from utils.utils_for_unit_tests import compare
 
 
 @pytest.mark.parametrize(
-    "env, expected_missing",
+    ("kwargs", "expected"),
     [
-        ({}, ["VAULT_ADDR", "VAULT_TOKEN"]),
-        ({"VAULT_ADDR": "https://vault.example.com:8200", "VAULT_TOKEN": "s.token"}, []),
-        ({"VAULT_ADDR": "https://vault.example.com:8200"}, ["VAULT_TOKEN"]),
-        ({"VAULT_TOKEN": "s.token"}, ["VAULT_ADDR"]),
+        pytest.param({}, ["VAULT_ADDR", "VAULT_TOKEN"], id="none"),
+        pytest.param({"VAULT_ADDR": "http://v"}, ["VAULT_TOKEN"], id="addr-only"),
+        pytest.param({"VAULT_TOKEN": "t"}, ["VAULT_ADDR"], id="token-only"),
+        pytest.param({"VAULT_ADDR": "http://v", "VAULT_TOKEN": "t"}, [], id="both"),
     ],
 )
-def test_missingenvvars_valid_reports_gaps(
-    monkeypatch: pytest.MonkeyPatch,
-    env: dict[str, str],
-    expected_missing: list[str],
-) -> None:
-    """Test missing_env_vars reports VAULT_ADDR/VAULT_TOKEN gaps."""
-    for key in ("VAULT_ADDR", "VAULT_TOKEN"):
-        monkeypatch.delenv(key, raising=False)
-    for key, value in env.items():
-        monkeypatch.setenv(key, value)
+def test_missingenvvars_valid_lists_unset_variables(kwargs: dict[str, str], expected: list[str]) -> None:
+    """Test missing_env_vars lists the unset variables."""
+    assert compare("eq", HashicorpCredentials(**kwargs).missing_env_vars(), expected)
 
-    assert compare("eq", HashicorpCredentials().missing_env_vars(), expected_missing)
+
+def test_url_valid_read_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test the url is read from VAULT_ADDR."""
+    monkeypatch.setenv("VAULT_ADDR", "http://env")
+
+    assert compare("eq", HashicorpCredentials().url, "http://env")

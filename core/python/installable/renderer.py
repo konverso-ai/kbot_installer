@@ -2,6 +2,9 @@
 
 from installable.dependency_graph import DependencyGraph
 
+# Indent added under a node according to its own connector (none for a root).
+_CONTINUATION = {"└── ": "    ", "├── ": "│   "}
+
 
 class DependencyTreeRenderer:
     """Renders dependency trees in various formats.
@@ -173,13 +176,12 @@ class DependencyTreeRenderer:
             return
 
         # Render dependencies
+        child_prefix = prefix + _CONTINUATION.get(connector, "")
         for i, dep in enumerate(dependencies):
-            is_last = i == len(dependencies) - 1
-            new_prefix = prefix + ("    " if is_last else "│   ")
-            new_connector = "└── " if is_last else "├── "
+            new_connector = "└── " if i == len(dependencies) - 1 else "├── "
 
             self._render_uv_node(
-                graph, dep, new_prefix, new_connector, lines, verbose=verbose
+                graph, dep, child_prefix, new_connector, lines, verbose=verbose
             )
 
     def _render_file_node(
@@ -213,12 +215,11 @@ class DependencyTreeRenderer:
             return
 
         # Render dependencies
+        child_prefix = prefix + _CONTINUATION.get(connector, "")
         for i, dep in enumerate(dependencies):
-            is_last = i == len(dependencies) - 1
-            new_prefix = prefix + ("    " if is_last else "│   ")
-            new_connector = "└── " if is_last else "├── "
+            new_connector = "└── " if i == len(dependencies) - 1 else "├── "
 
-            self._render_file_node(graph, dep, new_prefix, new_connector, lines)
+            self._render_file_node(graph, dep, child_prefix, new_connector, lines)
 
     def render_circular_dependencies(self, graph: DependencyGraph) -> str:
         """Render circular dependencies if they exist.

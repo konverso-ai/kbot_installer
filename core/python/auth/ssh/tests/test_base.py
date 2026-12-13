@@ -15,13 +15,12 @@ class _ConcreteSshAuth(SshAuthBase):
 def test_authflow_valid_yields_request_unchanged() -> None:
     auth = _ConcreteSshAuth()
     request = httpx.Request("GET", "https://example.com")
-    authenticated = next(auth.auth_flow(request))
-    assert compare("eq", authenticated, request)
+    assert compare("is", next(auth.auth_flow(request)), request)
 
 
 def test_gitclienvironment_valid_defaults_to_none() -> None:
     auth = _ConcreteSshAuth()
-    assert compare("eq", auth.git_cli_environment(), None)
+    assert compare("is", auth.git_cli_environment(), None)
 
 
 def test_sshauthbase_invalid_cannot_instantiate_without_implementations() -> None:

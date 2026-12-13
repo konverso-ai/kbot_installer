@@ -1,0 +1,2 @@
+# Modules and test files not yet compliant with the KB-16839 test rules (kbot AGENTS.md -> Testing & QA).
+# One repo-relative path per line. This list may only shrink: CI rejects added lines.
