@@ -4,11 +4,16 @@ These tests build real repositories on disk rather than mocking Dulwich, so
 they validate the actual behaviour the kbot code base relies on.
 """
 
+import os
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 from dulwich import porcelain
+from dulwich.index import index_entry_from_stat
+from dulwich.objects import Blob
 from dulwich.repo import Repo
+from pytest_mock import MockerFixture
 
 from git.versioner.dulwich_versioner import DulwichVersioner
 from git.versioner.errors import (
@@ -105,7 +110,7 @@ def test_status_valid_reports_untracked_like_git(versioner: DulwichVersioner, re
         porcelain.add(repo, paths=[str(read_repo_path / ".gitignore")])
     # Untracked file next to tracked ones: listed by itself.
     (read_repo_path / "sub" / "new.txt").write_text("new")
-    # Directory without tracked files: listed once, with a trailing slash.
+    # Directory without tracked files: listed file by file, as git status --untracked-files=all does.
     (read_repo_path / "newdir" / "deep").mkdir(parents=True)
     (read_repo_path / "newdir" / "a.txt").write_text("a")
     (read_repo_path / "newdir" / "deep" / "b.txt").write_text("b")
@@ -116,18 +121,126 @@ def test_status_valid_reports_untracked_like_git(versioner: DulwichVersioner, re
     (read_repo_path / "logs").mkdir()
     (read_repo_path / "logs" / "run.log").write_text("log")
 
-    assert compare("eq", sorted(versioner.status(read_repo_path).untracked), ["newdir/", "sub/new.txt"])
+    assert compare(
+        "eq", sorted(versioner.status(read_repo_path).untracked), ["newdir/a.txt", "newdir/deep/b.txt", "sub/new.txt"]
+    )
 
 
 def test_status_valid_skips_tracked_symlink_to_directory(versioner: DulwichVersioner, read_repo_path: Path) -> None:
     (read_repo_path / "target").mkdir()
     (read_repo_path / "target" / "file.txt").write_text("content")
-    (read_repo_path / "link").symlink_to("target")
+    link = read_repo_path / "link"
+    link.symlink_to("target")
     with Repo(str(read_repo_path)) as repo:
-        porcelain.add(repo, paths=[str(read_repo_path / "target"), str(read_repo_path / "link")])
+        porcelain.add(repo, paths=[str(read_repo_path / "target")])
+        # porcelain.add follows a link to a folder and indexes link/file.txt; git stores the link itself, as a
+        # blob holding its target
+        blob = Blob.from_string(os.fsencode(os.readlink(link)))
+        repo.object_store.add_object(blob)
+        index = repo.open_index()
+        index[b"link"] = index_entry_from_stat(os.lstat(link), blob.id)
+        index.write()
         porcelain.commit(repo, message=b"msg", author=AUTHOR, committer=AUTHOR)
 
     assert compare("eq", versioner.status(read_repo_path).is_clean, True)
+
+
+def test_status_valid_lists_untracked_links_as_files(
+    versioner: DulwichVersioner, read_repo_path: Path, tmp_path: Path
+) -> None:
+    (read_repo_path / "folder").mkdir()
+    (read_repo_path / "folder" / "a.txt").write_text("a")
+    (read_repo_path / "new_link").symlink_to("folder", target_is_directory=True)
+    (tmp_path / "empty").mkdir()
+    (read_repo_path / "empty_link").symlink_to(tmp_path / "empty", target_is_directory=True)
+
+    status = versioner.status(read_repo_path)
+
+    # As git: a link is a file, never entered, whether its folder is empty or not
+    assert compare("eq", sorted(status.untracked), ["empty_link", "folder/a.txt", "new_link"])
+
+
+@pytest.mark.parametrize(
+    "rules, files, expected",
+    [
+        pytest.param(
+            {".gitignore": "logs/*\n!logs/keep.txt\n"},
+            ["logs/a.log", "logs/keep.txt"],
+            [".gitignore", "logs/keep.txt"],
+            id="contents-rule-lets-a-negation-bring-a-file-back",
+        ),
+        pytest.param(
+            {".gitignore": "logs/**\n!logs/keep.txt\n"},
+            ["logs/a/b.log", "logs/keep.txt"],
+            [".gitignore", "logs/keep.txt"],
+            id="double-star-contents-rule",
+        ),
+        pytest.param(
+            {".gitignore": "logs/\n!logs/keep.txt\n"},
+            ["logs/a.log", "logs/keep.txt"],
+            [".gitignore"],
+            id="excluded-folder-cannot-be-re-included",
+        ),
+        pytest.param(
+            {"logs/.gitignore": "*\n!keep\n"},
+            ["logs/x", "logs/keep"],
+            ["logs/keep"],
+            id="folder-ignoring-its-own-contents",
+        ),
+        pytest.param(
+            {".gitignore": "*.tmp\n", "sub/.gitignore": "!keep.tmp\n"},
+            ["a.tmp", "sub/a.tmp", "sub/keep.tmp"],
+            [".gitignore", "sub/.gitignore", "sub/keep.tmp"],
+            id="deeper-gitignore-overrides",
+        ),
+        pytest.param(
+            {".git/info/exclude": "secret.txt\n"},
+            ["secret.txt", "ok.txt"],
+            ["ok.txt"],
+            id="info-exclude",
+        ),
+    ],
+)
+def test_status_valid_applies_ignore_rules_as_git_does(
+    versioner: DulwichVersioner,
+    read_repo_path: Path,
+    make_tree: Callable[[dict[str, str]], None],
+    rules: dict[str, str],
+    files: list[str],
+    expected: list[str],
+) -> None:
+    make_tree(rules | dict.fromkeys(files, "content"))
+
+    status = versioner.status(read_repo_path)
+
+    # Expected lists are what git status --untracked-files=all prints for the same tree
+    assert compare("eq", sorted(status.untracked), expected)
+
+
+def test_status_valid_a_folder_rule_does_not_hide_a_link(versioner: DulwichVersioner, read_repo_path: Path) -> None:
+    (read_repo_path / ".gitignore").write_text("build/\n")
+    (read_repo_path / "out").mkdir()
+    (read_repo_path / "build").symlink_to("out", target_is_directory=True)
+
+    status = versioner.status(read_repo_path)
+
+    # Git reads a link as a file, so a rule naming only folders does not apply to it
+    assert compare("eq", sorted(status.untracked), [".gitignore", "build"])
+
+
+def test_has_working_tree_changes_valid_stops_at_the_first_untracked_file(
+    mocker: MockerFixture, read_repo_path: Path, make_tree: Callable[[dict[str, str]], None]
+) -> None:
+    make_tree(dict.fromkeys(["new_0.txt", "new_1.txt", "new_2.txt"], "new"))
+
+    with Repo(str(read_repo_path)) as repo:
+        walk = DulwichVersioner._iter_untracked_files(repo)
+        mocker.patch.object(DulwichVersioner, "_iter_untracked_files", autospec=True, return_value=walk)
+        DulwichVersioner._has_working_tree_changes(repo)
+        remaining = list(walk)
+
+    # The walk was left after its first file: the two others are still to come
+    assert compare("eq", len(remaining), 2)
 
 
 @pytest.mark.parametrize("bare, expected", [(False, False), (True, True)])
