@@ -5,6 +5,7 @@ This module provides utilities for downloading and extracting tar.gz files.
 
 from dataclasses import dataclass
 
+from url_manager.url import Url
 from utils.Logger import logger
 
 log = logger.get_package_logger("git.provider")
@@ -24,7 +25,8 @@ class FileInfo:
     @property
     def url(self) -> str:
         """Automatically generate URL from parameters."""
-        return f"https://{self.host}/repository/{self.repository}/{self.branch}/{self.name}/{self.name}_latest.tar.gz"
+        base = Url(self.host, default_scheme="https") / f"repository/{self.repository}/{self.branch}"
+        return str(base.joinpath(self.name, self.filename))
 
     @property
     def filename(self) -> str:

@@ -121,6 +121,7 @@ known_first_party = [
     "storage",
     "updatable",
     "upgradable",
+    "url_manager",
     "utils",
     "workarea",
     "writer",
@@ -131,7 +132,7 @@ python-json-logger = "pythonjsonlogger"
 
 [tool.deptry.per_rule_ignores]
 DEP001 = ["tomllib", "Bot"]
-DEP002 = ["colorama", "furl", "gitpython", "tqdm"]
+DEP002 = ["colorama", "gitpython", "tqdm"]
 DEP003 = ["botocore", "pydantic"]
 DEP004 = ["pytest", "pytest_bdd"]
 
