@@ -1,7 +1,7 @@
 # Makefile for kbot-installer project
 # Uses uv for Python package management and execution
 
-.PHONY: help install install-dev lint lint-fix format check test test-cov tox clean
+.PHONY: help install install-dev lint lint-fix format check test test-cov tox clean uv-lock-requirements
 
 # Default target - Show help with all available targets and their descriptions
 help:
@@ -14,6 +14,7 @@ help:
 	@echo "  install-dev  - Install all dependencies including development tools"
 	@echo "  lint         - Run code linter to check for issues (no fixes)"
 	@echo "  lint-fix     - Run code linter and automatically fix issues"
+	@echo "  requirements.txt - Regenerate requirements.txt from pyproject.toml/uv.lock (alias: uv-lock-requirements)"
 	@echo "  test         - Run all tests using pytest"
 	@echo "  test-cov     - Run tests with coverage report (HTML and terminal output)"
 	@echo "  tox          - Run the full tox matrix (py310/py312: deps/lint/typecheck/test)"
@@ -41,6 +42,17 @@ install:
 # Install all dependencies (production + lint + test)
 install-dev:
 	uv sync --all-packages --all-groups --all-extras
+
+# Direct dependencies live in pyproject.toml; uv.lock pins them with their transitive dependencies.
+# Rebuilt when pyproject.toml or uv.lock changes. Refresh every pin: rm uv.lock && make requirements.txt
+requirements.txt: pyproject.toml uv.lock
+	uv lock
+	uv export --format requirements-txt --no-dev --no-emit-project --frozen -o requirements.txt
+
+uv.lock:
+	uv lock
+
+uv-lock-requirements: requirements.txt
 
 # Run ruff linter (check only, no fixes)
 lint:
