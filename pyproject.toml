@@ -1,6 +1,6 @@
 [project]
 name = "kbot-installer"
-version = "2.0.dev24"
+version = "2.0.dev25"
 requires-python = ">=3.10, <3.15"
 dependencies = [
     "aiofiles",
