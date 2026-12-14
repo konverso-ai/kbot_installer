@@ -5,7 +5,6 @@ from pathlib import Path
 from downloadable.bundle_downloadable import LOCAL_BUNDLE_FILE_NAME
 from downloadable.product_downloadable import ProductDownloadable
 from git.versioner.base import VersionerBase
-from git.versioner.errors import VersionerError
 from git.versioner.factory import add_versioner
 from installable.dependency_graph import DependencyGraph
 from installable.renderer import DependencyTreeRenderer
@@ -149,9 +148,7 @@ class InstallerService:
                 product = Product.from_xml_file(description_xml)
                 description_json = item / "description.json"
                 if description_json.exists():
-                    product = Product.merge(
-                        product, Product.from_json_file(description_json)
-                    )
+                    product = Product.merge(product, Product.from_json_file(description_json))
             except Exception as e:
                 log.debug("Failed to load product from %s: %s", item, e)
                 continue
@@ -181,7 +178,7 @@ def _version_label(path: Path, product: Product, versioner: VersionerBase) -> st
         try:
             branch = versioner.describe_head(path)
             commit = versioner.head_commit_id(path)
-        except VersionerError as e:
+        except Exception as e:  # dulwich raises more than VersionerError on copies it cannot open
             log.warning("Cannot read the git HEAD of '%s': %s", path, e)
             branch = commit = ""
     elif product.build:
