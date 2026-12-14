@@ -13,10 +13,7 @@ from pytest_mock import MockerFixture
 
 from git.versioner.author import Author
 from git.versioner.base import VersionerBase
-from git.versioner.dulwich_versioner import (
-    DEFAULT_AUTHOR,
-    DulwichVersioner,
-)
+from git.versioner.dulwich_versioner import DEFAULT_AUTHOR, DulwichVersioner, _WorkTreeIgnore
 from git.versioner.errors import (
     BranchNotFoundError,
     DetachedHeadError,
@@ -42,6 +39,54 @@ def _write(root: Path, *names: str) -> None:
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("x")
+
+
+# --- _WorkTreeIgnore ---
+
+
+@pytest.mark.parametrize(
+    "path, expected",
+    [
+        pytest.param("named/", True, id="trailing-slash"),
+        pytest.param("folder", True, id="folder"),
+        pytest.param("link", False, id="link-to-a-folder"),
+        pytest.param("folder/file.txt", False, id="file"),
+    ],
+)
+def test_worktreeignore_valid_reads_entry_types_as_git(tmp_path: Path, path: str, expected: bool) -> None:
+    _write(tmp_path, "folder/file.txt")
+    (tmp_path / "link").symlink_to("folder", target_is_directory=True)
+    assert compare("eq", _WorkTreeIgnore(str(tmp_path), [], ignorecase=False)._is_dir(path), expected)
+
+
+# --- _iter_untracked_files ---
+
+
+def test_iteruntrackedfiles_valid_lists_files_links_and_folders_like_git(
+    mocker: MockerFixture, mock_repo, mock_ignore_manager, tmp_path: Path
+) -> None:
+    _write(
+        tmp_path,
+        "tracked/a.txt",
+        "tracked/new.txt",
+        "tracked/skip.log",
+        "newdir/x.txt",
+        "nested/inner/.git/HEAD",
+        "nested/inner/file.txt",
+        "pruned/p.txt",
+        "top.txt",
+        ".git/config",
+    )
+    (tmp_path / "link").symlink_to("newdir", target_is_directory=True)
+    mock_repo.path = str(tmp_path)
+    mock_repo.open_index.return_value = [b"tracked/a.txt", b"top.txt"]
+    mock_ignore_manager.is_ignored.side_effect = lambda rel: rel == "tracked/skip.log"
+    mock_ignore_manager.may_prune_directory.side_effect = lambda rel: rel == "pruned/"
+    mocker.patch(f"{MODULE}._WorkTreeIgnore.from_repo", return_value=mock_ignore_manager)
+
+    result = DulwichVersioner._iter_untracked_files(mock_repo)
+
+    assert compare("eq", sorted(result), ["link", "nested/", "newdir/", "tracked/new.txt"])
 
 
 # --- construction ---
@@ -136,7 +181,13 @@ def test_openrepository_invalid_closes_repository_on_error(
     ],
 )
 def test_hasworkingtreechanges_valid_reports_any_change(
-    mocker: MockerFixture, mock_repo, mock_porcelain, staged: dict, unstaged: list, untracked: list, expected: bool
+    mocker: MockerFixture,
+    mock_porcelain,
+    mock_repo,
+    staged: dict,
+    unstaged: list,
+    untracked: list,
+    expected: bool,
 ) -> None:
     mock_porcelain.status.return_value = GitStatus(staged=staged, unstaged=unstaged, untracked=[])
     mocker.patch.object(DulwichVersioner, "_iter_untracked_files", return_value=iter(untracked))
@@ -313,16 +364,17 @@ def test_remoteurl_invalid_unknown_remote_raises(versioner: DulwichVersioner, st
 
 
 @pytest.mark.parametrize(
-    "raw, expected",
+    "raw, untracked, expected",
     [
         pytest.param(
-            GitStatus(staged={"add": [b"a"], "delete": [b"d"], "modify": [b"m"]}, unstaged=[b"u"], untracked=["t"]),
+            GitStatus(staged={"add": [b"a"], "delete": [b"d"], "modify": [b"m"]}, unstaged=[b"u"], untracked=[]),
+            ["t"],
             RepoStatus(
                 staged_added=["a"], staged_deleted=["d"], staged_modified=["m"], unstaged=["u"], untracked=["t"]
             ),
             id="all-kinds",
         ),
-        pytest.param(GitStatus(staged=None, unstaged=None, untracked=None), RepoStatus(), id="empty"),
+        pytest.param(GitStatus(staged=None, unstaged=None, untracked=None), [], RepoStatus(), id="empty"),
     ],
 )
 def test_status_valid_decodes_every_kind(
@@ -331,10 +383,11 @@ def test_status_valid_decodes_every_kind(
     stub_repository,
     mock_porcelain,
     raw: GitStatus,
+    untracked: list[str],
     expected: RepoStatus,
 ) -> None:
     mock_porcelain.status.return_value = raw
-    mocker.patch.object(DulwichVersioner, "_iter_untracked_files", return_value=iter(raw.untracked or []))
+    mocker.patch.object(DulwichVersioner, "_iter_untracked_files", return_value=iter(untracked))
     assert compare("eq", versioner.status("/r"), expected)
 
 

@@ -267,7 +267,7 @@ def run_upgrade(mock_commands, installer_dir, workarea_dir):
 
     Replaces: nothing more than mock_commands.
     Kind: fake.
-    Behaviour: forwards keyword overrides (backup_path, skip_python_requirements, with_learn).
+    Behaviour: forwards keyword overrides (backup_path, skip_python_requirements, with_load, with_learn).
     Not exercised: the click command wrapping _run_upgrade.
     Scope: function (extends mock_commands).
 
@@ -276,7 +276,7 @@ def run_upgrade(mock_commands, installer_dir, workarea_dir):
 
     """
 
-    def run(backup_path=None, *, skip_python_requirements=False, with_learn=False) -> None:
+    def run(backup_path=None, *, skip_python_requirements=False, with_load=True, with_learn=False) -> None:
         _run_upgrade(
             mock_commands.upgradable,
             installer_dir,
@@ -287,7 +287,9 @@ def run_upgrade(mock_commands, installer_dir, workarea_dir):
             db_password="p",
             db_name="d",
             skip_python_requirements=skip_python_requirements,
+            with_load=with_load,
             with_learn=with_learn,
+            from_dump=None,
         )
 
     return run

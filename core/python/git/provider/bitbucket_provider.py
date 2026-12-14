@@ -20,7 +20,8 @@ class BitbucketProvider(ProviderMixin):
     """
 
     name = "bitbucket"
-    ssh_host = "bitbucket.org"
+    # Bitbucket moved its SSH endpoint: 'git@bitbucket.org' now refuses connections.
+    ssh_host = "ssh.bitbucket.org"
     base_url = "https://{name}.org/{account_name}/{repository_name}.git"
     branch_url = "https://bitbucket.org/{account_name}/{repository_name}/branch/{branch_name}"
     default_branches: ClassVar[list[str]] = ["master", "dev"]

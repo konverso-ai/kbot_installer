@@ -95,6 +95,17 @@ def upgrade_fakes(env: Environment, pulls: list[tuple[str, str]]) -> None:
         return 0, "", ""
 
     env.procs.on("dump_db.sh", handler=dump_db)
+
+    def extract_settings(argv: list[str]) -> tuple[int, str, str] | None:
+        """Write the 'conf/kbot.json' of each product given to kbot's settings converter."""
+        if not argv[1].endswith("/core/python/tools/extract_settings.py"):
+            return None
+        root = Path(argv[argv.index("--installer-root") + 1])
+        for name in argv[argv.index("--installer-root") + 2 :]:
+            (root / name / "conf" / "kbot.json").write_text("{}", encoding="utf-8")
+        return 0, "", ""
+
+    env.procs.on("python.sh", handler=extract_settings)
     pull = DulwichVersioner.pull
 
     def recording_pull(self: DulwichVersioner, repository_path: str | Path, branch: str) -> object:

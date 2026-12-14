@@ -82,7 +82,7 @@ def test_download_valid_builds_downloadable(run_cli, mock_commands, installer_di
         "bundle": None,
         "installer_path": installer_dir,
         "provider": (),
-        "storage_backend": StorageBackendEnum.NEXUS,
+        "storage_backend": StorageBackendEnum.AZURE,
         "include_dependencies": True,
         "verbose": False,
     } | kwargs
@@ -176,7 +176,7 @@ def test_install_valid_downloads_with_dependencies(run_cli, mock_commands, insta
         bundle=None,
         installer_path=installer_dir,
         provider=(),
-        storage_backend=StorageBackendEnum.NEXUS,
+        storage_backend=StorageBackendEnum.AZURE,
         include_dependencies=True,
         verbose=False,
     )
@@ -354,7 +354,7 @@ def test_update_invalid_requires_a_target_exit_code(run_cli, mock_commands, dir_
 def test_update_valid_updates_installer(run_cli, mock_commands, dir_args, installer_dir) -> None:
     run_cli("update", "--installer", *dir_args)
     mock_commands.InstallerUpdatable.assert_called_once_with(
-        installer_path=installer_dir, storage_backend=StorageBackendEnum.NEXUS, verbose=False
+        installer_path=installer_dir, storage_backend=StorageBackendEnum.AZURE, verbose=False
     )
 
 
@@ -619,23 +619,23 @@ def test_uninstall_valid_continues_when_stop_fails(run_cli, mock_commands, dir_a
 
 
 def test_uninstall_valid_destroys_database(run_cli, mock_commands, dir_args, kbot_workarea) -> None:
-    run_cli("uninstall", *dir_args, "-y")
+    run_cli("uninstall", *dir_args, "--all", "-y")
     mock_commands.database.destroy.assert_called_once_with()
 
 
 def test_uninstall_valid_removes_workarea(run_cli, mock_commands, dir_args, kbot_workarea) -> None:
-    run_cli("uninstall", *dir_args, "-y")
+    run_cli("uninstall", *dir_args, "--all", "-y")
     mock_commands.shutil.rmtree.assert_called_once_with(kbot_workarea)
 
 
 def test_uninstall_invalid_failure_reports_error(run_cli, mock_commands, dir_args, kbot_workarea) -> None:
     mock_commands.database.destroy.side_effect = RuntimeError("boom")
-    assert compare("in", "Error uninstalling workarea: boom", run_cli("uninstall", *dir_args, "-y").output)
+    assert compare("in", "Error uninstalling workarea: boom", run_cli("uninstall", *dir_args, "--all", "-y").output)
 
 
 def test_uninstall_invalid_failure_aborts(run_cli, mock_commands, dir_args, kbot_workarea) -> None:
     mock_commands.database.destroy.side_effect = RuntimeError("boom")
-    assert compare("eq", run_cli("uninstall", *dir_args, "-y").exit_code, 1)
+    assert compare("eq", run_cli("uninstall", *dir_args, "--all", "-y").exit_code, 1)
 
 
 # ---------------------------------------------------------------- upgrade
@@ -663,7 +663,7 @@ def test_upgrade_valid_creates_upgradable(run_cli, mock_commands, upgrade_args, 
     run_cli(*upgrade_args)
     mock_commands.InstallerUpgradable.assert_called_once_with(
         installer_path=installer_dir,
-        storage_backend=StorageBackendEnum.NEXUS,
+        storage_backend=StorageBackendEnum.AZURE,
         product="site",
         version="2026.01",
         bundle=None,
@@ -1212,12 +1212,12 @@ def test_setadminpassword_valid_resolves_given_db_password(run_cli, mock_command
 # ---------------------------------------------------------------- restored checks (uninstall)
 
 
-def test_uninstall_valid_backs_up_stops_then_destroys(
+def test_uninstall_valid_stops_backs_up_then_destroys(
     run_cli, mock_commands, call_log, dir_args, kbot_workarea, tmp_path
 ) -> None:
-    run_cli("uninstall", *dir_args, "--backup-file", str(tmp_path / "d.sql"), "-y")
+    run_cli("uninstall", *dir_args, "--backup-file", str(tmp_path / "d.sql"), "--all", "-y")
     names = [entry[0] for entry in call_log.mock_calls if "(" not in entry[0]]
-    assert compare("eq", names, ["backup", "kbot", "destroy"])
+    assert compare("eq", names, ["kbot", "backup", "destroy"])
 
 
 def test_uninstall_valid_directory_backup_gets_timestamped_file(
@@ -1245,14 +1245,21 @@ def test_uninstall_invalid_backup_failure_aborts(run_cli, mock_commands, dir_arg
     assert compare("eq", run_cli("uninstall", *dir_args, "--backup-file", str(tmp_path), "-y").exit_code, 1)
 
 
-@pytest.mark.parametrize("untouched", ["kbot", "destroy", "rmtree"])
-def test_uninstall_invalid_backup_failure_keeps_everything(
-    run_cli, mock_commands, dir_args, kbot_workarea, tmp_path, untouched
+def test_uninstall_invalid_backup_failure_leaves_kbot_stopped(
+    run_cli, mock_commands, dir_args, kbot_workarea, tmp_path
 ) -> None:
     mock_commands.database.backup.side_effect = RuntimeError("pg_dump failed")
     run_cli("uninstall", *dir_args, "--backup-file", str(tmp_path), "-y")
+    mock_commands.run_kbot_command.assert_called_once_with(kbot_workarea, "stop")
+
+
+@pytest.mark.parametrize("untouched", ["destroy", "rmtree"])
+def test_uninstall_invalid_backup_failure_removes_nothing(
+    run_cli, mock_commands, dir_args, kbot_workarea, tmp_path, untouched
+) -> None:
+    mock_commands.database.backup.side_effect = RuntimeError("pg_dump failed")
+    run_cli("uninstall", *dir_args, "--backup-file", str(tmp_path), "--all", "-y")
     mocks = {
-        "kbot": mock_commands.run_kbot_command,
         "destroy": mock_commands.database.destroy,
         "rmtree": mock_commands.shutil.rmtree,
     }
@@ -1290,7 +1297,7 @@ def test_uninstall_invalid_declined_confirmation_does_not_stop_kbot(
 
 
 def test_uninstall_valid_confirmed_runs_uninstall(run_cli, mock_commands, dir_args, kbot_workarea) -> None:
-    run_cli("uninstall", *dir_args, input="y\n")
+    run_cli("uninstall", *dir_args, "--all", input="y\n")
     mock_commands.database.destroy.assert_called_once_with()
 
 
@@ -1316,9 +1323,9 @@ def test_upgrade_valid_runs_steps_in_order(run_cli, mock_commands, call_log, upg
         "eq",
         names,
         [
-            "scripts",
-            "scripts",
             "kbot",
+            "scripts",
+            "scripts",
             "apply",
             "relink",
             "requirements",

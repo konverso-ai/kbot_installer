@@ -5,7 +5,7 @@ import getpass
 import json
 import os
 import shutil
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
@@ -467,12 +467,16 @@ def _load_registry_entries(products: Iterable[Path]) -> dict[str, dict[str, Any]
         if not description_xml.exists():
             continue
 
-        product = Product.from_xml_file(description_xml)
+        xml_product = Product.from_xml_file(description_xml)
+        product = xml_product
         description_json = product_root / "description.json"
         if description_json.exists():
             product = Product.merge(product, Product.from_json_file(description_json))
 
         entry = product.to_json()
+        # kbot ('common.Product') reads 'build' as the description.xml string: it formats it into
+        # SQL for a product with neither a description.json nor a git repository (a local site).
+        entry["build"] = xml_product.build.timestamp if xml_product.build else ""
         entry["path"] = str(product_root.absolute())
         entry["description"] = str(description_xml.absolute())
         entries.setdefault(product.name, entry)
@@ -660,14 +664,17 @@ def runtime_variables(work_root: Path) -> dict[str, str]:
     }
 
 
-def clear_workarea(work_root: Path) -> None:
+def clear_workarea(work_root: Path, keep: Collection[str] = ()) -> None:
     """Remove every file, symlink, and directory directly under the work root.
 
     Args:
         work_root: Root directory of the workarea.
+        keep: Names of the entries to leave in place (e.g. 'var').
 
     """
     for child in work_root.iterdir():
+        if child.name in keep:
+            continue
         if child.is_symlink() or child.is_file():
             child.unlink()
         else:
