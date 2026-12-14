@@ -58,7 +58,7 @@ def mock_product(mocker: MockerFixture) -> type[Product]:
     Replaces: workarea.utils.Product.
     Kind: stub.
     Behaviour: ``from_xml_file`` returns a product named after the file's parent folder,
-        ``from_json_file`` returns a bare product, ``merge`` returns the first one;
+        ``from_json_file`` returns a bare product, products have no build, ``merge`` returns the first one;
         ``to_json`` gives ``{"name": ..., "parents": []}``.
     Not exercised: description.xml / description.json parsing and merging.
     Scope: function.
@@ -69,8 +69,9 @@ def mock_product(mocker: MockerFixture) -> type[Product]:
     """
 
     def make(name: str) -> NonCallableMagicMock:
-        product = NonCallableMagicMock(spec_set=["name", "to_json"])
+        product = NonCallableMagicMock(spec_set=["name", "build", "to_json"])
         product.name = name
+        product.build = None
         product.to_json.return_value = {"name": name, "parents": []}
         return product
 

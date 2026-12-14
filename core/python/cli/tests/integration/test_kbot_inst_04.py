@@ -12,7 +12,7 @@ from pytest_bdd import given, scenarios, then
 
 from cli.tests.integration.bdd.environment import Environment
 from cli.tests.integration.bdd.fakes import product_xml
-from cli.tests.integration.bdd.steps_common import names, step
+from cli.tests.integration.bdd.steps_common import matching, names, step
 from git.versioner.dulwich_versioner import DulwichVersioner
 
 scenarios("features/KBOT-INST-04.feature")
@@ -21,17 +21,6 @@ pytestmark = pytest.mark.usefixtures('upgrade_fakes')
 
 # Questions 'upgrade' may ask, as click prints them.
 _PROMPT = re.compile(r"\[y/N\]: |\[Y/n\]: |\]: ")
-
-
-def matching(env: Environment, pattern: str) -> list[Path]:
-    """Return the paths matching a step path whose ``<placeholder>`` parts stand for a timestamp or anything."""
-    parts = re.split(r"<(\w+)>", pattern)
-    regex = "".join(
-        re.escape(p) if i % 2 == 0 else (r"\d{8}_\d{6}" if p in {"timestamp", "YYYYMMDD_HHMMSS"} else ".*")
-        for i, p in enumerate(parts)
-    )
-    root = env.path(parts[0].rsplit("/", 1)[0])
-    return [p for p in root.rglob("*") if re.fullmatch(regex, env.sanitize(str(p)))]
 
 
 def asked(env: Environment, question: str) -> bool:
@@ -50,6 +39,14 @@ def product_version(env: Environment, name: str, directory: str, version: str) -
     data = json.loads(path.read_text(encoding="utf-8"))
     data["version"] = version
     path.write_text(json.dumps(data), encoding="utf-8")
+
+
+@given(step('the description.xml of the product "{name}" in "{directory}" has the version "{version}"'))
+def product_xml_version(env: Environment, name: str, directory: str, version: str) -> None:
+    """Set the version a product's description.xml records (an installation older than 2026.01 has one)."""
+    path = env.path(directory) / name / "description.xml"
+    xml = path.read_text(encoding="utf-8")
+    path.write_text(xml.replace("<product ", f'<product version="{version}" ', 1), encoding="utf-8")
 
 
 @given(step('the installer directory "{directory}" was not installed from a bundle'))
@@ -140,13 +137,6 @@ def no_process(env: Environment) -> None:
     assert env.procs.calls == []
 
 
-@then(step('no command starting with "{argv}" ran'))
-def command_not_ran(env: Environment, argv: str) -> None:
-    """Check no process was run whose command line starts with argv."""
-    lines = [" ".join(call) for call in env.procs.calls]
-    assert not [line for line in lines if line.startswith(argv)], "\n".join(lines)
-
-
 @then(step('the database is dumped to "{path}"'))
 def dumped_to(env: Environment, path: str) -> None:
     """Check dump_db.sh wrote the backup file (``<YYYYMMDD_HHMMSS>`` stands for the time of the run)."""
@@ -168,16 +158,3 @@ def on_branch(env: Environment, path: str, branch: str) -> None:
 def not_pulled(env: Environment, path: str, pulls: list[tuple[str, str]]) -> None:
     """Check no pull was made in the working copy."""
     assert [p for p in pulls if p[0] == path] == []
-
-
-@then(step('a directory matching "{pattern}" exists'))
-def directory_matches(env: Environment, pattern: str) -> None:
-    """Check one directory matches the path (``<timestamp>`` stands for the time of the run)."""
-    found = [p for p in matching(env, pattern) if p.is_dir()]
-    assert len(found) == 1, found
-
-
-@then(step('no directory matches "{pattern}"'))
-def no_directory_matches(env: Environment, pattern: str) -> None:
-    """Check no directory matches the path (``<anything>`` stands for any text)."""
-    assert [p for p in matching(env, pattern) if p.is_dir()] == []

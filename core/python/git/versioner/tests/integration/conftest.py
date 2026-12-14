@@ -1,5 +1,6 @@
 """Fixtures shared by the Dulwich versioner integration tests."""
 
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -118,6 +119,26 @@ def read_repo_path(tmp_path: Path) -> Path:
     with porcelain.init(str(path)) as repo:
         _commit_file(repo, "tracked.txt")
     return path
+
+
+@pytest.fixture
+def make_tree(read_repo_path: Path) -> Callable[[dict[str, str]], None]:
+    """Write untracked files into the working tree of ``read_repo_path``.
+
+    Replaces: nothing.
+    Kind: data.
+    Behaviour: writes each ``{relative path: content}`` entry, creating its parent folders.
+    Not exercised: symbolic links, staging, commits.
+    Scope: function (writes into the per-test repository).
+    """
+
+    def make(tree: dict[str, str]) -> None:
+        for name, content in tree.items():
+            path = read_repo_path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+
+    return make
 
 
 # --- dulwich_versioner (write) ---
