@@ -448,6 +448,12 @@ def database_has_tables(env: Environment, db: str) -> None:
     find_database(env, db).tables.add("existing_data")
 
 
+@given(step('the internal PostgreSQL server of "{directory}" is running on port {port:d}'))
+def internal_server_started(env: Environment, directory: str, port: int) -> None:
+    """Start the internal cluster of a workarea on a port."""
+    env.db.cluster(env.path(directory) / "var" / "db").port = port
+
+
 @given(step('the users load creates no "admin" account'))
 def no_admin_in_users_conf(env: Environment) -> None:
     """Make the kbot users load (users.conf) create no 'admin' user."""

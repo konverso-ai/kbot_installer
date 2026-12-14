@@ -1,5 +1,7 @@
 """DependencyTreeRenderer class for visualizing dependency trees."""
 
+from collections.abc import Mapping
+
 from installable.dependency_graph import DependencyGraph
 
 
@@ -14,16 +16,22 @@ class DependencyTreeRenderer:
 
     def __init__(self) -> None:
         """Initialize the renderer."""
-        self._visited = set()
+        self._visited: set[str] = set()
+        self._path: set[str] = set()
 
     def render_uv_tree_style(
-        self, graph: DependencyGraph, *, verbose: bool = False
+        self,
+        graph: DependencyGraph,
+        *,
+        verbose: bool = False,
+        labels: Mapping[str, str] | None = None,
     ) -> str:
         """Render dependency tree in UV tree style.
 
         Args:
             graph: DependencyGraph to render.
             verbose: Show all subtrees even if already displayed.
+            labels: Text appended after a product's name on its first line, by product name.
 
         Returns:
             Formatted tree string.
@@ -31,18 +39,16 @@ class DependencyTreeRenderer:
         """
         lines: list[str] = []
         self._visited.clear()
+        self._path.clear()
 
-        # Find root products (no dependencies)
-        root_products = graph.get_root_products()
-        if not root_products:
-            # If no clear roots, use all products
-            all_products = {product.name for product in graph.products}
-            root_products = sorted(all_products)
-
-        for root in sorted(root_products):
-            if verbose:
-                self._visited.clear()  # Reset visited for each root in verbose mode
-            self._render_uv_node(graph, root, "", "", lines, verbose=verbose)
+        # Roots first, then any product no root reaches (e.g. a disconnected cycle)
+        roots = sorted(graph.get_root_products())
+        others = sorted({product.name for product in graph.products} - set(roots))
+        for root in roots:
+            self._render_uv_node(graph, root, "", "", lines, verbose=verbose, labels=labels)
+        for name in others:
+            if name not in self._visited:
+                self._render_uv_node(graph, name, "", "", lines, verbose=verbose, labels=labels)
 
         return "\n".join(lines)
 
@@ -143,6 +149,7 @@ class DependencyTreeRenderer:
         lines: list[str],
         *,
         verbose: bool = False,
+        labels: Mapping[str, str] | None = None,
     ) -> None:
         """Render a single node in UV tree style.
 
@@ -153,34 +160,37 @@ class DependencyTreeRenderer:
             connector: Connector character for the current line.
             lines: List to append lines to.
             verbose: Show all subtrees even if already displayed.
+            labels: Text appended after a product's name on its first line, by product name.
 
         """
-        if product_name in self._visited:
-            if verbose:
-                # In verbose mode, show circular reference but continue
-                lines.append(f"{prefix}{connector}{product_name} (circular)")
-            else:
-                # In non-verbose mode, show that subtree was already displayed
-                lines.append(f"{prefix}{connector}{product_name} (already shown)")
+        if verbose and product_name in self._path:
+            # Verbose expands shared subtrees; only a node on the current path is a cycle
+            lines.append(f"{prefix}{connector}{product_name} (circular)")
+            return
+        if not verbose and product_name in self._visited:
+            lines.append(f"{prefix}{connector}{product_name} (already shown)")
             return
 
         self._visited.add(product_name)
-        lines.append(f"{prefix}{connector}{product_name}")
+        self._path.add(product_name)
+        label = labels.get(product_name) if labels else None
+        lines.append(f"{prefix}{connector}{product_name}" + (f" {label}" if label else ""))
 
-        # Get dependencies
+        # Children hang under this line: continue the parent's branch only while it has later siblings
+        child_prefix = prefix + ("│   " if connector == "├── " else "    " if connector else "")
         dependencies = sorted(graph.get_dependencies(product_name))
-        if not dependencies:
-            return
-
-        # Render dependencies
         for i, dep in enumerate(dependencies):
             is_last = i == len(dependencies) - 1
-            new_prefix = prefix + ("    " if is_last else "│   ")
-            new_connector = "└── " if is_last else "├── "
-
             self._render_uv_node(
-                graph, dep, new_prefix, new_connector, lines, verbose=verbose
+                graph,
+                dep,
+                child_prefix,
+                "└── " if is_last else "├── ",
+                lines,
+                verbose=verbose,
+                labels=labels,
             )
+        self._path.discard(product_name)
 
     def _render_file_node(
         self,
