@@ -12,6 +12,7 @@ import tarfile
 import time
 import xml.dom.minidom
 
+from url_manager.url import Url
 from utils.nexus import NexusRepository
 
 DEV_DIR = "/home/konverso/dev/"
@@ -399,10 +400,10 @@ def recurse_product_download(nexus_files, product_name, version, recurse=True, u
             gh_password = os.environ.get("GH_PASSWORD")
 
             if gh_username and gh_password:
-                github_url = f"https://{gh_username}:{gh_password}@github.com/konverso-ai/{product_name}.git"
-                print(f"Cloning from GitHub: https://github.com/konverso-ai/{product_name}.git")
+                github_url = Url("https://github.com/konverso-ai").joinpath(f"{product_name}.git")
+                print(f"Cloning from GitHub: {github_url}")
 
-                response = os.system(f"git clone {github_url}")
+                response = os.system(f"git clone {github_url.with_credentials(gh_username, gh_password)}")
                 if response == 0:
                     print(f"Successfully cloned from GitHub")
                     success = True
@@ -418,12 +419,12 @@ def recurse_product_download(nexus_files, product_name, version, recurse=True, u
             git_username = os.environ.get("GIT_USERNAME")
             git_password = os.environ.get("GIT_PASSWORD")
 
+            bitbucket_url = Url("https://bitbucket.org/konversoai").joinpath(f"{product_name}.git")
             if git_username and git_password:
-                bitbucket_url = f"https://{git_username}:{git_password}@bitbucket.org/konversoai/{product_name}.git"
-                print(f"Trying Bitbucket (authenticated): https://bitbucket.org/konversoai/{product_name}.git")
+                print(f"Trying Bitbucket (authenticated): {bitbucket_url}")
+                bitbucket_url = bitbucket_url.with_credentials(git_username, git_password)
             else:
-                bitbucket_url = f"https://bitbucket.org/konversoai/{product_name}.git"
-                print(f"Trying Bitbucket (public): https://bitbucket.org/konversoai/{product_name}.git")
+                print(f"Trying Bitbucket (public): {bitbucket_url}")
 
             response = os.system(f"git clone {bitbucket_url}")
             if response == 0:

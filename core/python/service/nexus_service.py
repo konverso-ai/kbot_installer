@@ -9,6 +9,7 @@ import httpx
 from service.errors import NexusHttpError
 from service.nexus_files import NexusFiles
 from storage.download_utils import download_and_extract_tar_gz
+from url_manager.url import Url
 from utils.async_api_client import AsyncAPIClient
 
 REST_PREFIX = "service/rest"
@@ -27,7 +28,7 @@ class NexusService:
         """
         self._host = host
         self._auth = auth
-        self._base_url = f"https://{host}"
+        self._base_url = str(Url(host, default_scheme="https"))
 
     def _get_rest_client(self) -> AsyncAPIClient:
         return AsyncAPIClient(self._base_url, prefix=REST_PREFIX, auth=self._auth)

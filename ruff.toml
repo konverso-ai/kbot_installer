@@ -81,6 +81,10 @@ ignore = [
     "INP001", # errors is a namespace package shared with the products: no __init__.py
 ]
 
+"core/python/url_manager/*.py" = [
+    "TID251", # url_manager is the only module allowed to use furl and urllib.parse
+]
+
 "core/python/conftest.py" = [
     "INP001", # core/python is the import root (pythonpath), not a package
 ]
@@ -124,6 +128,10 @@ ignore = [
     "W293",      # No newline at end of file (test files)
 ]
 
+[lint.flake8-tidy-imports.banned-api]
+"furl".msg = "Use url_manager.url.Url instead of furl."
+"urllib.parse".msg = "Use url_manager.url (Url, encode_form, decode_form) instead of urllib.parse."
+
 [lint.mccabe]
 max-complexity = 10
 
@@ -147,6 +155,7 @@ known-first-party = [
     "storage",
     "updatable",
     "upgradable",
+    "url_manager",
     "utils",
     "workarea",
     "writer",

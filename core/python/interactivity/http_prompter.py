@@ -3,6 +3,7 @@
 from typing import Any
 
 from interactivity.base import InteractivePrompter
+from url_manager.url import Url
 
 
 class HttpPrompter(InteractivePrompter):
@@ -160,7 +161,7 @@ class HttpPrompter(InteractivePrompter):
         """
         if not current_url or current_url == "https://server.domain.com":
             # Generate default URL based on HTTPS port
-            default_url = f"https://{hostname}" if https_port else f"http://{hostname}"
+            default_url = str(Url(hostname, default_scheme="https" if https_port else "http"))
         else:
             default_url = current_url
 

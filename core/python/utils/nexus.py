@@ -5,6 +5,8 @@ from typing import Any
 import requests
 from typing_extensions import override
 
+from url_manager.url import Url
+
 class HttpError(Exception):
     def __init__(self, response, message=""):
         """Represents an HttpError
@@ -163,7 +165,7 @@ class NexusFile:
 class NexusRepository:
 
     def __init__(self, host, user, password):
-        self._url = f"https://{host}"
+        self._url = Url(host, default_scheme="https")
         self._user = user
         self._password = password
 
@@ -179,7 +181,7 @@ class NexusRepository:
                 konverso_doc-release/aa.tar.gz"
         """
         headers = self._get_headers()
-        url = self._url + "/repository" + repository_path
+        url = str(self._url / "repository" / repository_path)
         response = requests.get(url, headers=headers, stream=True)
 
         if response.status_code == 200:
@@ -231,13 +233,9 @@ class NexusRepository:
 
     def _list_repository_paging(self, headers, nexus_files, repository_name="", continuationToken=""):
 
-        if repository_name:
-            url = self._url + f"/service/rest/v1/assets?repository={repository_name}"
-        else:
-            url = self._url + f"/service/rest/v1/assets"
-
-        if continuationToken:
-            url += f"&continuationToken={continuationToken}"
+        url = str((self._url / "service/rest/v1/assets").with_query(
+            repository=repository_name or None, continuationToken=continuationToken or None
+        ))
 
         response = requests.get(url, headers=headers)
 
@@ -266,7 +264,7 @@ class NexusRepository:
         headers["Accept"] = "*/*"
         headers["Content-Type"] = "application/json"
 
-        url = self._url + f"/service/rest/v1/search?repository={repository}"
+        url = str((self._url / "service/rest/v1/search").with_query(repository=repository))
         response = requests.get(url, headers=headers)
 
         if not response.status_code == 200:
