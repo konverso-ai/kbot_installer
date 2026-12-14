@@ -308,31 +308,32 @@ Feature: KBOT-INST-01 Product download and listing
       - kbot (framework)
       """
 
-  @since-2026.01 @AC-KBOT-INST-01-25 @BR-39 @BR-40 @known-defect
-  Scenario: Dependency tree hides redundant subtrees (BR-39, BR-40)
+  @since-2026.01 @AC-KBOT-INST-01-25 @BR-39 @BR-40 @BR-44
+  Scenario: Dependency tree hides redundant subtrees (BR-39, BR-40, BR-44)
     Given the installer directory "/home/kbot/dev/installer" holds the product "kbot" of type "framework"
     And the installer directory "/home/kbot/dev/installer" holds the product "ithd" of type "solution" with parents "kbot"
     And the installer directory "/home/kbot/dev/installer" holds the product "jira" of type "solution" with parents "ithd, kbot"
     When the operator runs "kbot-installer list --tree -i /home/kbot/dev/installer"
-    Then the output contains:
-      """
-      jira
-      ├── ithd (already shown)
-      └── kbot (already shown)
-      """
-
-  @since-2026.01 @AC-KBOT-INST-01-26 @BR-41 @known-defect
-  Scenario: Dependency tree with all subtrees (BR-41)
-    Given the installer directory "/home/kbot/dev/installer" holds the product "kbot" of type "framework"
-    And the installer directory "/home/kbot/dev/installer" holds the product "ithd" of type "solution" with parents "kbot"
-    And the installer directory "/home/kbot/dev/installer" holds the product "jira" of type "solution" with parents "ithd, kbot"
-    When the operator runs "kbot-installer list --tree -v -i /home/kbot/dev/installer"
-    Then the output contains:
+    Then the output is:
       """
       jira
       ├── ithd
       │   └── kbot
-      └── kbot (circular)
+      └── kbot (already shown)
+      """
+
+  @since-2026.01 @AC-KBOT-INST-01-26 @BR-41 @BR-44
+  Scenario: Dependency tree with all subtrees (BR-41, BR-44)
+    Given the installer directory "/home/kbot/dev/installer" holds the product "kbot" of type "framework"
+    And the installer directory "/home/kbot/dev/installer" holds the product "ithd" of type "solution" with parents "kbot"
+    And the installer directory "/home/kbot/dev/installer" holds the product "jira" of type "solution" with parents "ithd, kbot"
+    When the operator runs "kbot-installer list --tree -v -i /home/kbot/dev/installer"
+    Then the output is:
+      """
+      jira
+      ├── ithd
+      │   └── kbot
+      └── kbot
       """
 
   @since-2026.01 @AC-KBOT-INST-01-27 @BR-42
@@ -340,5 +341,78 @@ Feature: KBOT-INST-01 Product download and listing
     Given reading the directory "/home/kbot/dev/installer" fails with "Permission denied"
     When the operator runs "kbot-installer list -i /home/kbot/dev/installer"
     Then the error output contains "Error listing products: "
+    And the output ends with "Aborted!"
+    And the exit code is 1
+
+  @since-2026.01 @AC-KBOT-INST-01-28 @BR-45
+  Scenario: Show the bundle version of an installation (BR-45)
+    Given the installer directory "/home/kbot/dev/installer" holds the product "kbot" of type "framework"
+    And the installer directory "/home/kbot/dev/installer" was installed from bundle "ev-basic" version "2025.03.0016"
+    When the operator runs "kbot-installer version -i /home/kbot/dev/installer"
+    Then the output is:
+      """
+      Bundle: ev-basic 2025.03.0016
+      """
+    And the exit code is 0
+
+  @since-2026.01 @AC-KBOT-INST-01-29 @BR-46
+  Scenario: Installation without bundle (BR-46)
+    Given the installer directory "/home/kbot/dev/installer" holds the product "kbot" of type "framework"
+    When the operator runs "kbot-installer version -i /home/kbot/dev/installer"
+    Then the output is:
+      """
+      No bundle: '/home/kbot/dev/installer' was not installed from a bundle.
+      """
+    And the exit code is 0
+
+  @since-2026.01 @AC-KBOT-INST-01-30 @BR-44 @BR-45 @BR-47
+  Scenario: Dependency tree with the version and commit of each product (BR-44, BR-45, BR-47)
+    Given the installer directory "/home/kbot/dev/installer" holds the product "kbot" of type "framework"
+    And the product "kbot" in "/home/kbot/dev/installer" was downloaded from storage at commit "b7c1d2e3f4a5b6c7d8e9" of branch "release-2025.03-dev"
+    And the product "kbot" in "/home/kbot/dev/installer" declares version "2025.03"
+    And the installer directory "/home/kbot/dev/installer" holds the product "ithd" of type "solution" with parents "kbot"
+    And the product "ithd" in "/home/kbot/dev/installer" declares version "2025.03"
+    And the installer directory "/home/kbot/dev/git" holds the product "jira" of type "solution" with parents "ithd"
+    And "/home/kbot/dev/installer/jira" is a symlink to "/home/kbot/dev/git/jira"
+    And the installer directory "/home/kbot/dev/installer" was installed from bundle "ev-basic" version "2025.03.0016"
+    When the operator runs "kbot-installer version --deps -i /home/kbot/dev/installer"
+    Then the output is:
+      """
+      Bundle: ev-basic 2025.03.0016
+      jira [local symlink]
+      └── ithd 2025.03 [local build]
+          └── kbot 2025.03 @ b7c1d2e3f4 [storage release-2025.03-dev]
+      """
+    And the exit code is 0
+
+  @since-2026.01 @AC-KBOT-INST-01-31 @BR-48
+  Scenario Outline: Version of a git working copy, in place or linked (BR-48)
+    Given the product "kbot" in "<repository>" is a git working copy on branch "dev"
+    And <link>
+    When the operator runs "kbot-installer version --deps -i /home/kbot/dev/installer"
+    Then the output contains "kbot @ " followed by the head commit of "<repository>/kbot"
+    And the output contains "[<kind> dev]"
+    And the exit code is 0
+
+    Examples:
+      | repository               | link                                                                      | kind                   | rule  |
+      | /home/kbot/dev/installer | the directory "/home/kbot/dev/installer" exists                           | local git working copy | BR-48 |
+      | /home/kbot/dev/git       | "/home/kbot/dev/installer/kbot" is a symlink to "/home/kbot/dev/git/kbot" | local symlink          | BR-48 |
+
+  @since-2026.01 @AC-KBOT-INST-01-32 @BR-49
+  Scenario: Version of a missing installer directory (BR-49)
+    Given the directory "/home/kbot/nothing" does not exist
+    When the operator runs "kbot-installer version --deps -i /home/kbot/nothing"
+    Then the output is:
+      """
+      Installer directory does not exist. No products installed.
+      """
+    And the exit code is 0
+
+  @since-2026.01 @AC-KBOT-INST-01-33 @BR-50
+  Scenario: Version error (BR-50, error)
+    Given the file "/home/kbot/dev/installer/bundle.json" contains "not json"
+    When the operator runs "kbot-installer version -i /home/kbot/dev/installer"
+    Then the error output contains "Error reading version: "
     And the output ends with "Aborted!"
     And the exit code is 1

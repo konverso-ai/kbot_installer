@@ -2419,3 +2419,41 @@ def list_products(*, tree: bool = False, installer_dir: str, verbose: bool = Fal
     except Exception as e:
         click.echo(f"Error listing products: {e}", err=True)
         raise click.Abort from e
+
+
+@cli.command(name="version", short_help="Show the bundle version of an installation.")
+@click.option(
+    "--deps",
+    is_flag=True,
+    help="Also show the installed products as a dependency tree, with their version and commit.",
+)
+@click.option(
+    "-i",
+    "--installer-dir",
+    type=click.Path(),
+    default=lambda: str(Path.home() / "dev" / "installer"),
+    help="Installer directory (default: $HOME/dev/installer)",
+)
+def show_version(*, deps: bool = False, installer_dir: str) -> None:
+    """Show the version of the bundle an installer directory was installed from.
+
+    Prints 'Bundle: <name> <version>' from the installer directory's bundle.json.
+    Use '--deps' to also show the installed products as the dependency tree of
+    'list --tree', each with its version, commit and origin
+    ('<version> @ <commit> [<origin> <branch>]').
+    """
+    try:
+        if not Path(installer_dir).exists():
+            click.echo("Installer directory does not exist. No products installed.")
+            return
+        service = InstallerService(installer_dir)
+        bundle = service.installed_bundle()
+        if bundle is None:
+            click.echo(f"No bundle: '{installer_dir}' was not installed from a bundle.")
+        else:
+            click.echo(f"Bundle: {bundle.name} {bundle.version.to_json_str()}")
+        if deps:
+            click.echo(service.render_version_tree())
+    except Exception as e:
+        click.echo(f"Error reading version: {e}", err=True)
+        raise click.Abort from e
