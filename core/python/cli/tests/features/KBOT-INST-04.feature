@@ -486,3 +486,23 @@ Feature: KBOT-INST-04 Release upgrade
     Then the output contains "Option '--from-dump' cannot be combined with '--backup-file' or '--no-backup'."
     And no process is run
     And the exit code is 2
+
+  @since-2026.01 @AC-KBOT-INST-04-34 @BR-33 @BR-34 @BR-35
+  Scenario: A dependency gaining a parent and losing another follows the new dependency closure (BR-33, BR-34, BR-35)
+    Given the installer directory "/home/kbot/dev/installer" holds the product "site-konverso" of type "solution" with parents "kbot, kkeys"
+    And the installer directory "/home/kbot/dev/installer" holds the product "kkeys" of type "solution" with parents "kbot, kold"
+    And the product "kkeys" in "/home/kbot/dev/installer" was downloaded from storage at commit "c0ffee2504" of branch "release-2025.03-dev"
+    And the installer directory "/home/kbot/dev/installer" holds the product "kold" of type "solution" with parents "kbot"
+    And the product "kold" in "/home/kbot/dev/installer" was downloaded from storage at commit "c0ffee2505" of branch "release-2025.03-dev"
+    And the storage holds the product "site-konverso" version "2026.01" at commit "c0ffee0001" of branch "release-2026.01-dev" with parents "kbot, kkeys"
+    And the storage holds the product "kkeys" version "2026.01" at commit "c0ffee0004" of branch "release-2026.01-dev" with parents "kbot, knew"
+    And the storage holds the product "knew" version "2026.01" at commit "c0ffee0005" of branch "release-2026.01-dev" with parents "kbot"
+    When the operator runs "kbot-installer upgrade -p site-konverso -v 2026.01 -y"
+    Then the product "kkeys" is downloaded from storage at branch "release-2026.01-dev"
+    And the product "knew" is downloaded from storage at branch "release-2026.01-dev"
+    And the file "/home/kbot/dev/installer/knew/description.json" contains "c0ffee0005"
+    And "/home/kbot/dev/installer/kold" no longer exists
+    And the output contains "Added products: knew"
+    And the output contains "Removed products: kold"
+    And the output ends with "Upgrade completed successfully."
+    And the exit code is 0

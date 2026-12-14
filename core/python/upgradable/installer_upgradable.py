@@ -36,7 +36,7 @@ from git.versioner.factory import add_versioner_for_repository_remote
 from installable.dependency_graph import DependencyGraph
 from installer_support.installer_service import InstallerService
 from installer_support.installer_utils import version_to_branch
-from updatable.installer_updatable import format_uncommitted_changes
+from updatable.installer_updatable import format_uncommitted_changes, remove_products
 from upgradable.errors import UpgradeError
 from utils.bundle import Bundle
 from utils.Logger import logger
@@ -402,20 +402,6 @@ class InstallerUpgradable:
             targets = {self.product, *graph.get_transitive_dependencies(self.product or "")}
         else:
             targets = self._bundle_products or set()
-
-        moved_dir: Path | None = None
-        for path, product in entries:
-            if product.name in targets:
-                continue
-            kind = ProductDownloadable.local_copy_kind(path)
-            if kind in (LOCAL_SYMLINK, LOCAL_BUILD):
-                log.warning("Keeping %s %s, no longer needed by the target", kind, path.name)
-            elif kind == LOCAL_GIT_WORKING_COPY:
-                moved_dir = self.installer_path / f".removed_{timestamp}"
-                moved_dir.mkdir(exist_ok=True)
-                path.rename(moved_dir / path.name)
-                log.info("Moved %s, no longer needed, to %s", path.name, moved_dir)
-            else:
-                shutil.rmtree(path)
-                log.info("Removed %s, no longer needed", path.name)
-        return moved_dir
+        return remove_products(
+            self.installer_path, [path for path, product in entries if product.name not in targets], timestamp
+        )

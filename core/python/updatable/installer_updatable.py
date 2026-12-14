@@ -6,11 +6,18 @@ the latest bundle of the same name and ``major.minor``, any other install
 downloads the latest artifact of each product's build branch, unless the
 description published next to it shows the installed commit. Products left
 unchanged are reported as up to date.
+
+Without a bundle, the parents the products declare and the installer directory
+lacks are then downloaded from storage. Products another product required
+before the update and none requires after it are removed, unless the new
+bundle lists them.
 """
 
 from __future__ import annotations
 
+import shutil
 import tempfile
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -34,9 +41,12 @@ from installer_support.installer_service import InstallerService
 from installer_support.installer_utils import version_to_branch
 from utils.bundle import Bundle
 from utils.Logger import logger
+from utils.product.build import Build
 from utils.product.product import Product
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from git.provider.storage_provider import StorageProvider
     from git.versioner.base import VersionerBase
     from storage.base import StorageBackendEnum
@@ -116,6 +126,42 @@ def format_uncommitted_changes(changed: list[str]) -> str:
     return message
 
 
+def remove_products(installer_path: Path, paths: Iterable[Path], timestamp: str) -> Path | None:
+    """Remove product folders no longer needed from an installer directory.
+
+    Symlinked and locally built products are kept, git working copies are moved
+    to ``<installer_path>/.removed_<timestamp>/`` and the other folders deleted.
+
+    Args:
+        installer_path: Installer directory holding the products.
+        paths: Product folders to remove.
+        timestamp: Suffix of the folder removed git working copies are moved to.
+
+    Returns:
+        The folder removed git working copies were moved to, or None if none was.
+
+    """
+    moved_dir: Path | None = None
+    for path in paths:
+        kind = ProductDownloadable.local_copy_kind(path)
+        if kind in (LOCAL_SYMLINK, LOCAL_BUILD):
+            log.warning("Keeping %s %s, no longer needed by the target", kind, path.name)
+        elif kind == LOCAL_GIT_WORKING_COPY:
+            moved_dir = installer_path / f".removed_{timestamp}"
+            moved_dir.mkdir(exist_ok=True)
+            path.rename(moved_dir / path.name)
+            log.info("Moved %s, no longer needed, to %s", path.name, moved_dir)
+        else:
+            shutil.rmtree(path)
+            log.info("Removed %s, no longer needed", path.name)
+    return moved_dir
+
+
+def _required_names(products: Iterable[Product]) -> set[str]:
+    """Return the names of the parents the products declare."""
+    return {parent for product in products for parent in product.parent_names}
+
+
 class InstallerUpdatable:
     """Update every product of an installer directory.
 
@@ -126,6 +172,9 @@ class InstallerUpdatable:
         installer_path: Installer directory holding the products.
         storage_backend: Storage backend holding bundles and artifacts.
         verbose: Whether to show skipped products and extra details.
+        added: Parents the last call downloaded.
+        removed: Product folders the last call removed.
+        moved_dir: Folder the last call moved removed git working copies to, if any.
 
     """
 
@@ -148,12 +197,20 @@ class InstallerUpdatable:
         self.storage_backend = storage_backend
         self.verbose = verbose
         self._storage_provider: StorageProvider | None = None
+        self.added: list[str] = []
+        self.removed: list[str] = []
+        self.moved_dir: Path | None = None
 
     def __call__(self) -> list[str]:
-        """Update the git working copies, then the storage-backed products.
+        """Update the git working copies, then the storage-backed products, then follow their parents.
+
+        Without a bundle, the missing parents are downloaded. The products
+        another product required before the update and none requires after it
+        are then removed, unless the new bundle lists them.
 
         Returns:
-            Folder names of the products whose update failed.
+            Folder names of the products whose update failed, and names of the
+            missing parents that could not be downloaded.
 
         Raises:
             ValueError: If the installation comes from a bundle and no newer
@@ -163,6 +220,7 @@ class InstallerUpdatable:
         table = InstallationTable(verbose=self.verbose, show_unchanged=True)
         entries = InstallerService(self.installer_path).load_product_dirs()
         table.fit_product_names(path.name for path, _ in entries)
+        required_before = _required_names(product for _, product in entries)
         failed: list[str] = []
 
         for path, product in entries:
@@ -171,24 +229,129 @@ class InstallerUpdatable:
             ):
                 failed.append(path.name)
 
+        listed: set[str] = set()
         if (self.installer_path / LOCAL_BUNDLE_FILE_NAME).exists():
-            self._update_bundle(table)
-            return failed
+            listed = self._update_bundle(table)
+        else:
+            for path, product in entries:
+                kind = ProductDownloadable.local_copy_kind(path)
+                if kind is None and (path / "description.json").exists():
+                    if not self._update_storage_artifact(path, product, table):
+                        failed.append(path.name)
+                elif kind in (LOCAL_SYMLINK, LOCAL_BUILD):
+                    table.begin_installation(path.name)
+                    table.complete_installation(
+                        product_name=path.name,
+                        provider_name="local",
+                        status="kept",
+                        details=f"Kept {kind}",
+                    )
+            failed.extend(self._download_missing_parents(table))
 
-        for path, product in entries:
-            kind = ProductDownloadable.local_copy_kind(path)
-            if kind is None and (path / "description.json").exists():
-                if not self._update_storage_artifact(path, product, table):
-                    failed.append(path.name)
-            elif kind in (LOCAL_SYMLINK, LOCAL_BUILD):
-                table.begin_installation(path.name)
-                table.complete_installation(
-                    product_name=path.name,
-                    provider_name="local",
-                    status="kept",
-                    details=f"Kept {kind}",
-                )
+        self._remove_unrequired_products(required_before, listed)
         return failed
+
+    def _download_missing_parents(self, table: InstallationTable) -> list[str]:
+        """Download the parents the installed products declare and the installer directory lacks.
+
+        The parents of the downloaded parents are downloaded too. Each parent is
+        tried once per call; a failed one is tried again by the next call.
+
+        Args:
+            table: Table the downloads are reported to.
+
+        Returns:
+            Names of the parents that could not be downloaded.
+
+        """
+        attempted: set[str] = set()
+        failed: list[str] = []
+        while True:
+            products = InstallerService(self.installer_path).load_products_from_disk()
+            installed = {product.name for product in products}
+            missing: dict[str, Product] = {}
+            for product in products:
+                for parent in product.parent_names:
+                    if parent not in installed and parent not in attempted:
+                        missing.setdefault(parent, product)
+            if not missing:
+                self.added = sorted(attempted & installed)
+                return failed
+            table.fit_product_names(missing)
+            for name, dependent in missing.items():
+                attempted.add(name)
+                if not self._download_parent(name, dependent, table):
+                    failed.append(name)
+
+    def _download_parent(self, name: str, dependent: Product, table: InstallationTable) -> bool:
+        """Download a missing parent from storage on the branch of the product declaring it.
+
+        The branch is the build branch of ``dependent``, or the release dev
+        branch of its version when it has none (git working copy, local build).
+
+        Args:
+            name: Name of the missing parent.
+            dependent: Installed product declaring the parent.
+            table: Table the download is reported to.
+
+        Returns:
+            True on success, False if the parent could not be downloaded.
+
+        """
+        path = self.installer_path / name
+        table.begin_installation(name)
+        if dependent.build and dependent.build.branch:
+            branch = dependent.build.branch
+        else:
+            branch = next(iter(_branch_candidates(dependent)), "")
+        if not branch:
+            message = f"'{dependent.name}' has no build branch nor version to download it from"
+            return self._report_error(table, path, _STORAGE_PROVIDER_NAME, message)
+        try:
+            if self._storage_provider is None:
+                self._storage_provider = build_storage_provider(self.storage_backend)
+            ProductDownloadable(
+                product=Product(name=name, build=Build(branch=branch)),
+                provider=self._storage_provider,
+                table=table,
+                include_dependencies=False,
+            ).download(self.installer_path)
+        except (ProviderError, ValueError, OSError) as e:
+            return self._report_error(table, path, _STORAGE_PROVIDER_NAME, str(e))
+        return True
+
+    def _remove_unrequired_products(self, required_before: set[str], listed: set[str]) -> None:
+        """Remove the products another product required before the update and none requires now.
+
+        Products the new bundle lists, symlinked and locally built products are
+        kept. The parents only removed products required are removed too.
+
+        Args:
+            required_before: Names of the parents the products declared before the update.
+            listed: Names of the products the new bundle lists (empty without a bundle).
+
+        """
+        remaining = {
+            product.name: (path, product) for path, product in InstallerService(self.installer_path).load_product_dirs()
+        }
+        dropped: list[Path] = []
+        while True:
+            required = _required_names(product for _, product in remaining.values())
+            orphans = [
+                name
+                for name, (path, _) in remaining.items()
+                if name in required_before
+                and name not in required
+                and name not in listed
+                and ProductDownloadable.local_copy_kind(path) not in (LOCAL_SYMLINK, LOCAL_BUILD)
+            ]
+            if not orphans:
+                break
+            dropped.extend(remaining.pop(name)[0] for name in orphans)
+        if dropped:
+            timestamp = datetime.now().astimezone().strftime("%Y%m%d_%H%M%S")
+            self.moved_dir = remove_products(self.installer_path, dropped, timestamp)
+            self.removed = sorted(path.name for path in dropped)
 
     def _update_git_repository(self, path: Path, product: Product, table: InstallationTable) -> bool:
         """Check out a git working copy on its version branch, then pull it.
@@ -337,11 +500,14 @@ class InstallerUpdatable:
         )
         return True
 
-    def _update_bundle(self, table: InstallationTable) -> None:
+    def _update_bundle(self, table: InstallationTable) -> set[str]:
         """Install the latest bundle sharing the name and ``major.minor`` of the cached one.
 
         Args:
             table: Table the bundle products are reported to.
+
+        Returns:
+            Names of the products the new bundle lists.
 
         """
         current = Bundle.from_json((self.installer_path / LOCAL_BUNDLE_FILE_NAME).read_text(encoding="utf-8"))
@@ -355,6 +521,8 @@ class InstallerUpdatable:
             installer_dir=self.installer_path,
             table=table,
         ).download(self.installer_path)
+        bundle = Bundle.from_json((self.installer_path / LOCAL_BUNDLE_FILE_NAME).read_text(encoding="utf-8"))
+        return {product.name for product in bundle.versions}
 
     @staticmethod
     def _report_error(table: InstallationTable, path: Path, provider_name: str, message: str) -> bool:
