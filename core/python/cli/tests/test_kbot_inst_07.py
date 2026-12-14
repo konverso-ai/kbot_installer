@@ -22,12 +22,6 @@ def internal_database(env: Environment, directory: str, db: str, user: str, pass
     server.databases[db] = FakeDatabase(owner=user)
 
 
-@given(step('the internal PostgreSQL server of "{directory}" is running on port {port:d}'))
-def internal_server_started(env: Environment, directory: str, port: int) -> None:
-    """Start the internal cluster of a workarea on a port."""
-    env.db.cluster(env.path(directory) / "var" / "db").port = port
-
-
 @given(step('the internal PostgreSQL server of "{directory}" is stopped'))
 def internal_server_stopped(env: Environment, directory: str) -> None:
     """Leave the internal cluster of a workarea stopped."""
