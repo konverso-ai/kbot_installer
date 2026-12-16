@@ -136,15 +136,12 @@ def test_getleafproducts_valid_lists_products_without_dependencies(make_graph, g
     assert compare("eq", sorted(make_graph(graph).get_leaf_products()), expected)
 
 
-def test_getrootproducts_valid_ignores_products_never_queried_as_dependents(make_graph) -> None:
-    assert compare("eq", make_graph(CHAIN).get_root_products(), [])
+def test_getrootproducts_valid_lists_products_without_dependents(make_graph) -> None:
+    assert compare("eq", make_graph(CHAIN).get_root_products(), ["a"])
 
 
-def test_getrootproducts_valid_lists_queried_products_without_dependents(make_graph) -> None:
-    graph = make_graph(CHAIN)
-    graph.get_dependents("a")
-
-    assert compare("eq", graph.get_root_products(), ["a"])
+def test_getrootproducts_valid_lists_unrelated_products(make_graph) -> None:
+    assert compare("eq", make_graph({"a": [], "b": ["a"], "c": []}).get_root_products(), ["b", "c"])
 
 
 @pytest.mark.parametrize(

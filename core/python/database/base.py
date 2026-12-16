@@ -55,6 +55,9 @@ class DatabaseBackend(Protocol):
     def restore(self, path: Path) -> None:
         """Replace the database content with a SQL dump ('dump_db.sh', 'uninstall --backup-file')."""
 
+    def indexing_data_sources(self) -> list[str]:
+        """List the kbot data sources being indexed; empty when the database server is not running."""
+
 
 class InternalDbSettings(DbSettings):
     """Settings for a self-managed PostgreSQL instance owned by the installer."""

@@ -49,7 +49,7 @@ def mock_commands(mocker, monkeypatch):
     and the PG_DIR / PG_ADMIN_PASSWORD / KBOT_INSTALLER environment variables.
     Kind: mock.
     Behaviour: passwords resolve to ("db-pwd", None) and ("admin-pwd", None); PG_DIR is found
-    at "/pg"; there is no PostgreSQL version; create_database returns an InternalDatabase
+    at "/pg"; there is no PostgreSQL version; no data source is being indexed; create_database returns an InternalDatabase
     mock; the upgrade applies without added or removed products; the clock is 2026-01-02 03:04:05.
     Not exercised: downloads, workarea layout, databases, kbot scripts, file removal, real clock.
     Scope: function (a fresh call history per test).
@@ -69,6 +69,7 @@ def mock_commands(mocker, monkeypatch):
     mocks.resolve_pg_version.return_value = None
     mocks.InstallerUpdatable.return_value.return_value = []
     mocks.database = create_autospec(InternalDatabase, instance=True)
+    mocks.database.indexing_data_sources.return_value = []
     mocks.create_database.return_value = mocks.database
     mocks.upgradable = mocks.InstallerUpgradable.return_value
     mocks.upgradable.target = "product site 2026.01"

@@ -1,13 +1,19 @@
 """Tests for installer_support.installer_service."""
 
+import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from unittest.mock import create_autospec
 
 import pytest
 from pytest_mock import MockerFixture
 
-from installer_support.installer_service import InstallerService
+from git.versioner.base import VersionerBase
+from installer_support.installer_service import InstallerService, _version_label
+from utils.bundle import Bundle
+from utils.product.build import Build
+from utils.product.product import Product
 from utils.utils_for_unit_tests import compare
 
 
@@ -188,3 +194,53 @@ def test_loadproductdirs_valid_skips_folders_that_fail_to_load(
     mock_product_cls.from_xml_file.side_effect = error
 
     assert compare("eq", InstallerService(installer_dir).load_product_dirs(), [])
+
+
+def _write_product(installer_dir: Path, name: str, *, version: str = "", parents: tuple[str, ...] = ()) -> Path:
+    product_dir = installer_dir / name
+    product_dir.mkdir(parents=True)
+    parent_nodes = "".join(f'<parent name="{parent}"/>' for parent in parents)
+    (product_dir / "description.xml").write_text(
+        f'<product name="{name}" version="{version}" type="solution"><parents>{parent_nodes}</parents></product>',
+        encoding="utf-8",
+    )
+    return product_dir
+
+
+def test_installedbundle_valid_none_without_bundle_json(tmp_path: Path) -> None:
+    assert compare("is", InstallerService(tmp_path).installed_bundle(), None)
+
+
+def test_installedbundle_valid_reads_bundle_json(tmp_path: Path) -> None:
+    bundle = Bundle(name="ev-basic", version="2025.03.0016", versions=[])
+    (tmp_path / "bundle.json").write_text(json.dumps(bundle.to_json()), encoding="utf-8")
+
+    installed = InstallerService(tmp_path).installed_bundle()
+
+    assert compare("eq", installed and (installed.name, installed.version.to_json_str()), ("ev-basic", "2025.03.0016"))
+
+
+def test_renderversiontree_valid_reports_no_product(tmp_path: Path) -> None:
+    assert compare("eq", InstallerService(tmp_path).render_version_tree(), "No products installed.")
+
+
+def test_renderversiontree_valid_labels_storage_download_and_local_build(tmp_path: Path) -> None:
+    kbot = _write_product(tmp_path, "kbot", version="2025.03")
+    build = Build(branch="release-2025.03-dev", commit="b7c1d2e3f4a5b6c7d8e9")
+    (kbot / "description.json").write_text(json.dumps(Product(name="kbot", build=build).to_json()), encoding="utf-8")
+    _write_product(tmp_path, "ithd", version="2025.03", parents=("kbot",))
+
+    assert compare(
+        "eq",
+        InstallerService(tmp_path).render_version_tree(),
+        "ithd 2025.03 [local build]\n└── kbot 2025.03 @ b7c1d2e3f4 [storage release-2025.03-dev]",
+    )
+
+
+def test_versionlabel_invalid_unexpected_versioner_error_still_lists_product(tmp_path: Path) -> None:
+    (tmp_path / ".git").mkdir()
+    versioner = create_autospec(VersionerBase, instance=True)
+    versioner.describe_head.side_effect = NotImplementedError("reftable")
+    product = Product(name="p", version="1.2.3")
+
+    assert compare("eq", _version_label(tmp_path, product, versioner), "1.2.3 [local git working copy]")
