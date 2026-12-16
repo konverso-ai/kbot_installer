@@ -1352,7 +1352,7 @@ wheels = [
 
 [[package]]
 name = "kbot-installer"
-version = "2.0.dev25"
+version = "2.0.dev26"
 source = { editable = "." }
 dependencies = [
     { name = "aiofiles" },
