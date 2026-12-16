@@ -7,7 +7,7 @@
 # the owner every root/daemon file of the work area and installer, and restarts kbot as the owner when
 # something was stopped.
 #
-# Usage: sudo <installer>/kbot_installer/bin/fix_ownership.sh [--apply] <work_area>
+# Usage: sudo <installer>/kbot_installer/devops/fix_ownership.sh [--apply] <work_area>
 # Env:   FOREIGN_USERS (default: "root daemon")
 #
 # The installer is the directory holding this kbot_installer checkout. Does not source the work area's
