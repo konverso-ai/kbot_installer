@@ -1,182 +1,167 @@
 """Tests for database.factory module."""
 
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 import pytest
 
-from database.external_database import ExternalDatabase
 from database.factory import add_database, build_database, create_database
-from database.internal_database import InternalDatabase
+from utils.utils_for_unit_tests import compare
 
 
-def _internal_kwargs(tmp_path: Path) -> dict[str, object]:
+def _kwargs(tmp_path: Path, **overrides: object) -> dict:
     return {
-        "database": "db",
-        "user": "user",
-        "password": "pwd",
-        "schema_paths": [tmp_path / "schema.sql"],
-        "psql_path": tmp_path / "pg" / "bin" / "psql",
+        "db_host": None,
+        "db_port": 5432,
+        "db_user": "app_user",
+        "password": "app-pwd",
+        "db_name": "app_db",
+        "workarea_path": tmp_path / "workarea",
         "pg_dir": tmp_path / "pg",
-        "pg_data": tmp_path / "pg" / "data",
-        "log_path": tmp_path / "pg" / "logs" / "postgres.log",
-        "admin_password": "admin",
+        **overrides,
     }
 
 
-def _external_kwargs(tmp_path: Path) -> dict[str, object]:
-    return {
-        "database": "db",
-        "user": "user",
-        "password": "pwd",
-        "psql_path": tmp_path / "pg" / "bin" / "psql",
-        "schema_paths": [tmp_path / "schema.sql"],
-    }
+def test_add_database_valid_resolves_backend_class_from_mode(mock_factory_class) -> None:
+    """Test add_database asks the factory for the backend class of the mode."""
+    add_database("external", host="h")
+
+    mock_factory_class.assert_called_once_with(name="external", package="database")
 
 
-class TestAddDatabase:
-    """Test cases for add_database."""
+def test_add_database_valid_builds_settings_from_kwargs(mock_factory_class) -> None:
+    """Test add_database builds the settings model with the keyword arguments."""
+    add_database("external", host="h")
 
-    def test_adddatabase_internal_builds_internal_backend(self, tmp_path: Path) -> None:
-        result = add_database("internal", **_internal_kwargs(tmp_path))
-
-        assert isinstance(result, InternalDatabase)
-
-    def test_adddatabase_external_builds_external_backend(self, tmp_path: Path) -> None:
-        result = add_database("external", **_external_kwargs(tmp_path))
-
-        assert isinstance(result, ExternalDatabase)
-
-    def test_adddatabase_invalid_mode_raises(self) -> None:
-        with pytest.raises(ModuleNotFoundError):
-            add_database("unknown")  # type: ignore[arg-type]
+    mock_factory_class.return_value.settings_cls.assert_called_once_with(host="h")
 
 
-class TestBuildDatabase:
-    """Test cases for build_database."""
+def test_add_database_valid_builds_backend_from_settings(mock_factory_class) -> None:
+    """Test add_database instantiates the backend with the settings."""
+    add_database("external", host="h")
 
-    def test_builddatabase_external_uses_db_host_and_returns_prepared_backend(
-        self, tmp_path: Path
-    ) -> None:
-        mock_backend = MagicMock()
-        pg_dir = tmp_path / "pg"
-        with patch("database.factory.add_database", return_value=mock_backend) as mock_add:
-            result = build_database(
-                schema_paths=[tmp_path / "schema.sql"],
-                db_host="db.example.com",
-                db_port=5432,
-                db_user="app_user",
-                password="app-pwd",  # noqa: S106
-                db_name="app_db",
-                workarea_path=tmp_path / "workarea",
-                pg_dir=pg_dir,
-            )
-
-        mock_add.assert_called_once()
-        call_kwargs = mock_add.call_args.kwargs
-        assert mock_add.call_args.args == ("external",) or call_kwargs.get("mode") == "external"
-        assert call_kwargs["host"] == "db.example.com"
-        assert call_kwargs["user"] == "app_user"
-        assert call_kwargs["password"] == "app-pwd"  # noqa: S105
-        assert call_kwargs["psql_path"] == pg_dir / "bin" / "psql"
-        assert call_kwargs["allow_schema_creation"] is True
-        mock_backend.prepare.assert_called_once()
-        mock_backend.initialize.assert_called_once()
-        assert result is mock_backend
-
-    def test_builddatabase_internal_uses_pg_dir_and_workarea_paths(self, tmp_path: Path) -> None:
-        mock_backend = MagicMock()
-        workarea_path = tmp_path / "workarea"
-        pg_dir = tmp_path / "pg"
-        with patch("database.factory.add_database", return_value=mock_backend) as mock_add:
-            build_database(
-                schema_paths=[tmp_path / "schema.sql"],
-                db_host=None,
-                db_port=5432,
-                db_user="app_user",
-                password="app-pwd",  # noqa: S106
-                db_name="app_db",
-                workarea_path=workarea_path,
-                pg_dir=pg_dir,
-            )
-
-        call_kwargs = mock_add.call_args.kwargs
-        assert call_kwargs.get("mode") == "internal" or mock_add.call_args.args == ("internal",)
-        assert call_kwargs["pg_dir"] == pg_dir
-        assert call_kwargs["psql_path"] == pg_dir / "bin" / "psql"
-        assert call_kwargs["pg_data"] == workarea_path / "var" / "db"
-        assert call_kwargs["log_path"] == workarea_path / "logs" / "postgres.log"
-        assert call_kwargs["admin_user"] == "postgres"
-
-    def test_builddatabase_without_pg_dir_raises(self, tmp_path: Path) -> None:
-        with pytest.raises(ValueError, match="pg_dir"):
-            build_database(
-                schema_paths=[tmp_path / "schema.sql"],
-                db_host=None,
-                db_port=5432,
-                db_user="app_user",
-                password="app-pwd",  # noqa: S106
-                db_name="app_db",
-                workarea_path=tmp_path / "workarea",
-            )
-
-    def test_builddatabase_external_without_pg_dir_raises(self, tmp_path: Path) -> None:
-        with pytest.raises(ValueError, match="pg_dir"):
-            build_database(
-                schema_paths=[tmp_path / "schema.sql"],
-                db_host="db.example.com",
-                db_port=5432,
-                db_user="app_user",
-                password="app-pwd",  # noqa: S106
-                db_name="app_db",
-                workarea_path=tmp_path / "workarea",
-            )
+    mock_factory_class.return_value.assert_called_once_with(
+        settings=mock_factory_class.return_value.settings_cls.return_value
+    )
 
 
-class TestCreateDatabase:
-    """Test cases for create_database."""
+def test_add_database_valid_returns_backend_instance(mock_factory_class) -> None:
+    """Test add_database returns the backend instance."""
+    assert compare("is", add_database("external", host="h"), mock_factory_class.return_value.return_value)
 
-    def test_createdatabase_internal_uses_cluster_under_workarea_without_preparing(self, tmp_path: Path) -> None:
-        mock_backend = MagicMock()
-        with patch("database.factory.add_database", return_value=mock_backend) as mock_add:
-            result = create_database(
-                db_host=None,
-                db_port=5432,
-                db_user="app_user",
-                password="app-pwd",  # noqa: S106
-                db_name="app_db",
-                workarea_path=tmp_path / "workarea",
-                pg_dir=tmp_path / "pg",
-            )
 
-        assert result is mock_backend
-        assert mock_add.call_args.kwargs["mode"] == "internal"
-        assert mock_add.call_args.kwargs["pg_data"] == tmp_path / "workarea" / "var" / "db"
-        assert mock_add.call_args.kwargs["schema_paths"] == []
-        mock_backend.prepare.assert_not_called()
+def test_add_database_invalid_propagates_unknown_mode(mock_factory_class) -> None:
+    """Test add_database propagates the import error of an unknown mode."""
+    mock_factory_class.side_effect = ModuleNotFoundError("no module")
 
-    def test_createdatabase_external_uses_db_host(self, tmp_path: Path) -> None:
-        with patch("database.factory.add_database") as mock_add:
-            create_database(
-                db_host="db.example.com",
-                db_port=5432,
-                db_user="app_user",
-                password="app-pwd",  # noqa: S106
-                db_name="app_db",
-                workarea_path=tmp_path / "workarea",
-                pg_dir=tmp_path / "pg",
-            )
+    with pytest.raises(ModuleNotFoundError):
+        add_database("unknown")  # type: ignore[arg-type]
 
-        assert mock_add.call_args.kwargs["mode"] == "external"
-        assert mock_add.call_args.kwargs["host"] == "db.example.com"
 
-    def test_createdatabase_invalid_requires_pg_dir(self, tmp_path: Path) -> None:
-        with pytest.raises(ValueError, match="pg_dir"):
-            create_database(
-                db_host=None,
-                db_port=5432,
-                db_user="app_user",
-                password="app-pwd",  # noqa: S106
-                db_name="app_db",
-                workarea_path=tmp_path / "workarea",
-            )
+def test_create_database_valid_external_uses_db_host(mock_add_database, tmp_path) -> None:
+    """Test a db_host selects the external backend with its connection settings."""
+    create_database(**_kwargs(tmp_path, db_host="db.example.com"))
+
+    mock_add_database.assert_called_once_with(
+        mode="external",
+        host="db.example.com",
+        port=5432,
+        database="app_db",
+        user="app_user",
+        password="app-pwd",
+        psql_path=tmp_path / "pg" / "bin" / "psql",
+        schema_paths=[],
+        allow_schema_creation=True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("overrides", "admin_user", "admin_password", "schema_paths"),
+    [
+        pytest.param({}, "postgres", "postgres", [], id="defaults"),
+        pytest.param(
+            {"admin_user": "root", "admin_password": "secret", "schema_paths": [Path("/s.sql")]},
+            "root",
+            "secret",
+            [Path("/s.sql")],
+            id="explicit",
+        ),
+    ],
+)
+def test_create_database_valid_internal_uses_cluster_under_workarea(
+    mock_add_database, tmp_path, overrides, admin_user, admin_password, schema_paths
+) -> None:
+    """Test no db_host selects the internal backend with a cluster under the workarea."""
+    create_database(**_kwargs(tmp_path, **overrides))
+
+    mock_add_database.assert_called_once_with(
+        mode="internal",
+        host="localhost",
+        port=5432,
+        database="app_db",
+        user="app_user",
+        password="app-pwd",
+        psql_path=tmp_path / "pg" / "bin" / "psql",
+        schema_paths=schema_paths,
+        pg_dir=tmp_path / "pg",
+        pg_data=tmp_path / "workarea" / "var" / "db",
+        log_path=tmp_path / "workarea" / "logs" / "postgres.log",
+        admin_user=admin_user,
+        admin_password=admin_password,
+    )
+
+
+def test_create_database_valid_does_not_prepare_backend(mock_add_database, stub_database, tmp_path) -> None:
+    """Test create_database leaves the database untouched."""
+    create_database(**_kwargs(tmp_path))
+
+    stub_database.prepare.assert_not_called()
+
+
+def test_create_database_valid_returns_backend(mock_add_database, stub_database, tmp_path) -> None:
+    """Test create_database returns the backend built by add_database."""
+    assert compare("is", create_database(**_kwargs(tmp_path)), stub_database)
+
+
+@pytest.mark.parametrize("db_host", [None, "db.example.com"])
+def test_create_database_invalid_requires_pg_dir(mock_add_database, tmp_path, db_host) -> None:
+    """Test create_database raises ValueError without pg_dir."""
+    with pytest.raises(ValueError, match="pg_dir"):
+        create_database(**_kwargs(tmp_path, db_host=db_host, pg_dir=None))
+
+
+def test_build_database_valid_creates_backend_with_given_arguments(mock_create_database, tmp_path) -> None:
+    """Test build_database forwards its arguments to create_database."""
+    build_database(schema_paths=[tmp_path / "s.sql"], **_kwargs(tmp_path))
+
+    mock_create_database.assert_called_once_with(
+        schema_paths=[tmp_path / "s.sql"],
+        db_host=None,
+        db_port=5432,
+        db_user="app_user",
+        password="app-pwd",
+        db_name="app_db",
+        workarea_path=tmp_path / "workarea",
+        pg_dir=tmp_path / "pg",
+        admin_user="postgres",
+        admin_password="postgres",
+    )
+
+
+def test_build_database_valid_prepares_then_initializes(mock_create_database, stub_database, tmp_path) -> None:
+    """Test build_database prepares the backend before initializing it."""
+    build_database(schema_paths=[], **_kwargs(tmp_path))
+
+    assert compare("eq", [call[0] for call in stub_database.method_calls], ["prepare", "initialize"])
+
+
+def test_build_database_valid_returns_backend(mock_create_database, stub_database, tmp_path) -> None:
+    """Test build_database returns the prepared backend."""
+    assert compare("is", build_database(schema_paths=[], **_kwargs(tmp_path)), stub_database)
+
+
+def test_build_database_invalid_propagates_missing_pg_dir(mock_create_database, tmp_path) -> None:
+    """Test build_database propagates the ValueError raised by create_database."""
+    mock_create_database.side_effect = ValueError("pg_dir required")
+
+    with pytest.raises(ValueError, match="pg_dir"):
+        build_database(schema_paths=[], **_kwargs(tmp_path, pg_dir=None))

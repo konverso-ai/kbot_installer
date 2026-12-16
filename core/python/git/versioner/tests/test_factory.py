@@ -1,224 +1,175 @@
 """Tests for versioner factory module."""
 
-from unittest.mock import MagicMock, patch
-
 import pytest
+from pytest_mock import MockerFixture
 
-from git.versioner.factory import add_versioner
-from git.versioner.base import VersionerBase
+from git.versioner.author import Author
+from git.versioner.errors import NotAGitRepositoryError, RemoteNotFoundError, VersionerError
+from git.versioner.factory import (
+    add_basic_dulwich_versioner,
+    add_dulwich_versioner_for_repository,
+    add_dulwich_versioner_for_url,
+    add_ssh_dulwich_versioner,
+    add_transport_versioner,
+    add_versioner,
+    add_versioner_for_repository_remote,
+)
+from utils.utils_for_unit_tests import compare
+
+SSH_URL = "git@github.com:konverso-ai/kbot.git"
+GITHUB_URL = "https://github.com/konverso-ai/kbot.git"
+OTHER_URL = "https://example.com/kbot.git"
+AUTHOR = Author(name="Alice", email="alice@example.com")
 
 
-class TestCreateVersioner:
-    """Test cases for add_versioner function."""
+@pytest.mark.parametrize(
+    "name, kwargs",
+    [
+        ("dulwich", {}),
+        ("dulwich", {"auth": None}),
+        ("dulwich", {"auth": "a", "timeout": 30}),
+        ("", {}),
+    ],
+)
+def test_addversioner_valid_forwards_name_and_kwargs(mock_factory_method, name: str, kwargs: dict) -> None:
+    add_versioner(name, **kwargs)
+    mock_factory_method.assert_called_once_with(name, "git.versioner", **kwargs)
 
-    def test_add_versioner_dulwich_success(self) -> None:
-        """Test creating DulwichVersioner successfully."""
-        with patch(
-            "git.versioner.factory.factory_method"
-        ) as mock_factory_method:
-            # Mock the factory method to return a mock versioner
-            mock_versioner = MagicMock(spec=VersionerBase)
-            mock_factory_method.return_value = mock_versioner
 
-            result = add_versioner("dulwich", auth=None)
+def test_addversioner_valid_returns_factory_result(mock_factory_method) -> None:
+    assert compare("eq", add_versioner("dulwich"), "VERSIONER")
 
-            # Verify factory_method was called with correct arguments
-            mock_factory_method.assert_called_once_with(
-                "dulwich", "git.versioner", auth=None
-            )
-            assert result == mock_versioner
 
-    def test_add_versioner_gitpython_success(self) -> None:
-        """Test creating GitPythonVersioner successfully."""
-        with patch(
-            "git.versioner.factory.factory_method"
-        ) as mock_factory_method:
-            # Mock the factory method to return a mock versioner
-            mock_versioner = MagicMock(spec=VersionerBase)
-            mock_factory_method.return_value = mock_versioner
+@pytest.mark.parametrize(
+    "error",
+    [ImportError("x"), AttributeError("x"), TypeError("x"), ValueError("x"), FileNotFoundError("x")],
+)
+def test_addversioner_invalid_propagates_factory_errors(mock_factory_method, error: Exception) -> None:
+    mock_factory_method.side_effect = error
+    with pytest.raises(type(error)):
+        add_versioner("dulwich")
 
-            result = add_versioner("gitpython", auth="test_auth")
 
-            # Verify factory_method was called with correct arguments
-            mock_factory_method.assert_called_once_with(
-                "gitpython", "git.versioner", auth="test_auth"
-            )
-            assert result == mock_versioner
+def test_addbasicdulwichversioner_valid_builds_basic_auth(mocker: MockerFixture, mock_add_versioner) -> None:
+    mock_auth = mocker.patch("git.versioner.factory.add_http_auth", autospec=True)
+    add_basic_dulwich_versioner("john", "secret")
+    mock_auth.assert_called_once_with(name="basic", username="john", password="secret")
 
-    def test_add_versioner_with_multiple_kwargs(self) -> None:
-        """Test creating versioner with multiple keyword arguments."""
-        with patch(
-            "git.versioner.factory.factory_method"
-        ) as mock_factory_method:
-            # Mock the factory method to return a mock versioner
-            mock_versioner = MagicMock(spec=VersionerBase)
-            mock_factory_method.return_value = mock_versioner
 
-            kwargs = {"auth": "test_auth", "timeout": 30, "retries": 3}
+@pytest.mark.parametrize(
+    "author, expected",
+    [
+        pytest.param(None, {"name": "dulwich", "auth": "AUTH"}, id="no-author"),
+        pytest.param(AUTHOR, {"name": "dulwich", "auth": "AUTH", "author": AUTHOR}, id="author"),
+    ],
+)
+def test_addbasicdulwichversioner_valid_forwards_auth_and_author(
+    mocker: MockerFixture, mock_add_versioner, author: Author | None, expected: dict
+) -> None:
+    mocker.patch("git.versioner.factory.add_http_auth", autospec=True, return_value="AUTH")
+    add_basic_dulwich_versioner("john", "secret", author=author)
+    mock_add_versioner.assert_called_once_with(**expected)
 
-            result = add_versioner("dulwich", **kwargs)
 
-            # Verify factory_method was called with all kwargs
-            mock_factory_method.assert_called_once_with(
-                "dulwich", "git.versioner", **kwargs
-            )
-            assert result == mock_versioner
+def test_addsshdulwichversioner_valid_builds_ssh_auth(mocker: MockerFixture, mock_add_versioner) -> None:
+    mock_auth = mocker.patch("git.versioner.factory.add_ssh_auth", autospec=True, return_value="AUTH")
+    add_ssh_dulwich_versioner(ssh_directory="/ssh")
+    mock_auth.assert_called_once_with(name="ssh", ssh_directory="/ssh")
 
-    def test_add_versioner_with_no_kwargs(self) -> None:
-        """Test creating versioner with no keyword arguments."""
-        with patch(
-            "git.versioner.factory.factory_method"
-        ) as mock_factory_method:
-            # Mock the factory method to return a mock versioner
-            mock_versioner = MagicMock(spec=VersionerBase)
-            mock_factory_method.return_value = mock_versioner
 
-            result = add_versioner("dulwich")
+def test_addsshdulwichversioner_valid_forwards_auth_to_versioner(mocker: MockerFixture, mock_add_versioner) -> None:
+    mocker.patch("git.versioner.factory.add_ssh_auth", autospec=True, return_value="AUTH")
+    add_ssh_dulwich_versioner(author=AUTHOR)
+    mock_add_versioner.assert_called_once_with(name="dulwich", auth="AUTH", author=AUTHOR)
 
-            # Verify factory_method was called with only name and package
-            mock_factory_method.assert_called_once_with(
-                "dulwich", "git.versioner"
-            )
-            assert result == mock_versioner
 
-    def test_add_versioner_import_error(self) -> None:
-        """Test handling of ImportError from factory_method."""
-        with patch(
-            "git.versioner.factory.factory_method"
-        ) as mock_factory_method:
-            # Mock factory_method to raise ImportError
-            mock_factory_method.side_effect = ImportError("Cannot import module")
+def test_adddulwichversionerforurl_valid_resolves_auth_from_url(mock_add_auth_for_url, mock_add_versioner) -> None:
+    add_dulwich_versioner_for_url(GITHUB_URL, username="john", password="secret", key="v")
+    mock_add_auth_for_url.assert_called_once_with(GITHUB_URL, username="john", password="secret", key="v")
 
-            with pytest.raises(ImportError, match="Cannot import module"):
-                add_versioner("nonexistent")
 
-    def test_add_versioner_attribute_error(self) -> None:
-        """Test handling of AttributeError from factory_method."""
-        with patch(
-            "git.versioner.factory.factory_method"
-        ) as mock_factory_method:
-            # Mock factory_method to raise AttributeError
-            mock_factory_method.side_effect = AttributeError("Class not found")
+def test_adddulwichversionerforurl_valid_forwards_auth_to_versioner(mock_add_auth_for_url, mock_add_versioner) -> None:
+    add_dulwich_versioner_for_url(GITHUB_URL)
+    mock_add_versioner.assert_called_once_with(name="dulwich", auth="AUTH")
 
-            with pytest.raises(AttributeError, match="Class not found"):
-                add_versioner("invalid")
 
-    def test_add_versioner_type_error(self) -> None:
-        """Test handling of TypeError from factory_method."""
-        with patch(
-            "git.versioner.factory.factory_method"
-        ) as mock_factory_method:
-            # Mock factory_method to raise TypeError
-            mock_factory_method.side_effect = TypeError("Invalid arguments")
+def test_adddulwichversionerforrepository_valid_uses_origin_url(mock_add_auth_for_url, mock_add_versioner) -> None:
+    mock_add_versioner.return_value.remote_url.return_value = GITHUB_URL
+    add_dulwich_versioner_for_repository("/repo", username="john", password="secret")
+    mock_add_auth_for_url.assert_called_once_with(GITHUB_URL, username="john", password="secret")
 
-            with pytest.raises(TypeError, match="Invalid arguments"):
-                add_versioner("dulwich", invalid_arg="test")
 
-    def test_add_versioner_passes_through_exceptions(self) -> None:
-        """Test that add_versioner passes through all exceptions from factory_method."""
-        with patch(
-            "git.versioner.factory.factory_method"
-        ) as mock_factory_method:
-            # Test various exception types
-            exceptions = [
-                ValueError("Value error"),
-                RuntimeError("Runtime error"),
-                KeyError("Key error"),
-                FileNotFoundError("File not found"),
-            ]
+@pytest.mark.parametrize(
+    "error",
+    [RemoteNotFoundError("x"), VersionerError("x"), NotAGitRepositoryError("x")],
+)
+def test_adddulwichversionerforrepository_valid_without_remote_has_no_auth(
+    mock_add_versioner, error: Exception
+) -> None:
+    mock_add_versioner.return_value.remote_url.side_effect = error
+    add_dulwich_versioner_for_repository("/repo", author=AUTHOR)
+    mock_add_versioner.assert_called_with(name="dulwich", auth=None, author=AUTHOR)
 
-            for exception in exceptions:
-                mock_factory_method.side_effect = exception
 
-                with pytest.raises(type(exception), match=str(exception)):
-                    add_versioner("dulwich")
+@pytest.mark.parametrize("error", [RemoteNotFoundError("x"), VersionerError("x")])
+def test_addversionerforrepositoryremote_valid_without_remote_returns_probe(
+    mock_add_versioner, error: Exception
+) -> None:
+    mock_add_versioner.return_value.remote_url.side_effect = error
+    assert compare("is", add_versioner_for_repository_remote("/repo"), mock_add_versioner.return_value)
 
-    def test_add_versioner_function_signature(self) -> None:
-        """Test that add_versioner has the correct function signature."""
-        import inspect
 
-        sig = inspect.signature(add_versioner)
-        params = list(sig.parameters.keys())
+@pytest.mark.parametrize("url", [SSH_URL, "/local/path"])
+def test_addversionerforrepositoryremote_valid_non_http_uses_url_auth(
+    mock_add_auth_for_url, mock_add_versioner, url: str
+) -> None:
+    mock_add_versioner.return_value.remote_url.return_value = url
+    add_versioner_for_repository_remote("/repo")
+    mock_add_auth_for_url.assert_called_once_with(url, username=None, password=None)
 
-        # Should have 'name' as first parameter and **kwargs
-        assert "name" in params
-        assert sig.parameters["name"].kind == inspect.Parameter.POSITIONAL_OR_KEYWORD
 
-        # Should accept **kwargs
-        assert any(
-            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-        )
+def test_addversionerforrepositoryremote_valid_unknown_http_host_returns_probe(mock_add_versioner) -> None:
+    mock_add_versioner.return_value.remote_url.return_value = OTHER_URL
+    assert compare("is", add_versioner_for_repository_remote("/repo"), mock_add_versioner.return_value)
 
-    def test_add_versioner_docstring_example(self) -> None:
-        """Test the example from the docstring works correctly."""
-        with patch(
-            "git.versioner.factory.factory_method"
-        ) as mock_factory_method:
-            # Mock the factory method to return a mock versioner
-            mock_versioner = MagicMock(spec=VersionerBase)
-            mock_versioner.__str__ = MagicMock(return_value="DulwichVersioner()")
-            mock_factory_method.return_value = mock_versioner
 
-            # Test the example from docstring
-            versioner = add_versioner("dulwich", auth="test_auth")
-            result = str(versioner)
+@pytest.mark.parametrize(
+    "url, provider",
+    [(GITHUB_URL, "github"), ("https://bitbucket.org/o/r.git", "bitbucket")],
+)
+def test_addversionerforrepositoryremote_valid_http_asks_provider_credentials(
+    mock_add_credentials, mock_add_auth_for_url, mock_add_versioner, url: str, provider: str
+) -> None:
+    mock_add_versioner.return_value.remote_url.return_value = url
+    add_versioner_for_repository_remote("/repo")
+    mock_add_credentials.assert_called_once_with(provider, auth_type="basic")
 
-            # Verify the example works
-            assert result == "DulwichVersioner()"
-            mock_factory_method.assert_called_once_with(
-                "dulwich", "git.versioner", auth="test_auth"
-            )
 
-    def test_add_versioner_with_none_values(self) -> None:
-        """Test creating versioner with None values in kwargs."""
-        with patch(
-            "git.versioner.factory.factory_method"
-        ) as mock_factory_method:
-            # Mock the factory method to return a mock versioner
-            mock_versioner = MagicMock(spec=VersionerBase)
-            mock_factory_method.return_value = mock_versioner
+def test_addversionerforrepositoryremote_valid_http_without_credentials_returns_probe(
+    mock_add_credentials, mock_add_versioner
+) -> None:
+    mock_add_versioner.return_value.remote_url.return_value = GITHUB_URL
+    assert compare("is", add_versioner_for_repository_remote("/repo"), mock_add_versioner.return_value)
 
-            kwargs = {"auth": None, "timeout": None}
 
-            result = add_versioner("dulwich", **kwargs)
+def test_addversionerforrepositoryremote_valid_http_with_credentials_builds_basic_auth(
+    mock_add_credentials, mock_add_auth_for_url, mock_add_versioner
+) -> None:
+    mock_add_versioner.return_value.remote_url.return_value = GITHUB_URL
+    mock_add_credentials.credentials.auth_kwargs.return_value = {"username": "john", "password": "secret"}
+    add_versioner_for_repository_remote("/repo")
+    mock_add_auth_for_url.assert_called_once_with(GITHUB_URL, username="john", password="secret")
 
-            # Verify factory_method was called with None values
-            mock_factory_method.assert_called_once_with(
-                "dulwich", "git.versioner", **kwargs
-            )
-            assert result == mock_versioner
 
-    def test_add_versioner_with_empty_string(self) -> None:
-        """Test creating versioner with empty string name."""
-        with patch(
-            "git.versioner.factory.factory_method"
-        ) as mock_factory_method:
-            # Mock the factory method to return a mock versioner
-            mock_versioner = MagicMock(spec=VersionerBase)
-            mock_factory_method.return_value = mock_versioner
+def test_addtransportversioner_valid_resolves_builder_by_name(mocker: MockerFixture) -> None:
+    mock_function = mocker.patch("git.versioner.factory.factory_function", autospec=True)
+    add_transport_versioner("dulwich", "basic", username="u")
+    mock_function.assert_called_once_with(
+        module_name="git.versioner.factory", attribute_name="add_basic_dulwich_versioner"
+    )
 
-            result = add_versioner("")
 
-            # Verify factory_method was called with empty string
-            mock_factory_method.assert_called_once_with(
-                "", "git.versioner"
-            )
-            assert result == mock_versioner
-
-    def test_add_versioner_with_special_characters(self) -> None:
-        """Test creating versioner with special characters in name."""
-        with patch(
-            "git.versioner.factory.factory_method"
-        ) as mock_factory_method:
-            # Mock the factory method to return a mock versioner
-            mock_versioner = MagicMock(spec=VersionerBase)
-            mock_factory_method.return_value = mock_versioner
-
-            special_name = "test-versioner_123"
-            result = add_versioner(special_name)
-
-            # Verify factory_method was called with special characters
-            mock_factory_method.assert_called_once_with(
-                special_name, "git.versioner"
-            )
-            assert result == mock_versioner
+def test_addtransportversioner_valid_calls_builder_with_kwargs(mocker: MockerFixture) -> None:
+    mock_function = mocker.patch("git.versioner.factory.factory_function", autospec=True)
+    add_transport_versioner("dulwich", "basic", username="u")
+    mock_function.return_value.assert_called_once_with(username="u")

@@ -1,26 +1,22 @@
-"""Tests for errors module."""
+"""Tests for the errors module."""
 
 import pytest
 
 from git.provider.errors import ProviderError
+from utils.utils_for_unit_tests import compare
 
 
-class TestProviderError:
-    """Test cases for ProviderError class."""
+def test_providererror_valid_inherits_from_exception() -> None:
+    """ProviderError is an Exception."""
+    assert compare("eq", issubclass(ProviderError, Exception), True)
 
-    def test_inherits_from_exception(self) -> None:
-        """Test that ProviderError inherits from Exception."""
-        assert issubclass(ProviderError, Exception)
 
-    def test_can_be_raised(self) -> None:
-        """Test that ProviderError can be raised."""
-        error_message = "Test error"
-        with pytest.raises(ProviderError):
-            raise ProviderError(error_message)
+def test_providererror_invalid_can_be_raised() -> None:
+    """ProviderError can be raised and caught."""
+    with pytest.raises(ProviderError, match="Test error"):
+        raise ProviderError("Test error")
 
-    def test_can_be_raised_with_message(self) -> None:
-        """Test that ProviderError can be raised with a message."""
-        message = "Test error message"
-        with pytest.raises(ProviderError) as exc_info:
-            raise ProviderError(message)
-        assert str(exc_info.value) == message
+
+def test_providererror_valid_keeps_message() -> None:
+    """ProviderError keeps its message as string form."""
+    assert compare("eq", str(ProviderError("Test error message")), "Test error message")

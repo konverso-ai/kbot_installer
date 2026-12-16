@@ -1,35 +1,37 @@
-"""Tests for alias_vault module."""
-
-from unittest.mock import MagicMock
+"""Tests for security.vault.alias_vault."""
 
 import pytest
 
-from utils.utils_for_unit_tests import compare
 from security.vault.alias_vault import AliasVault
+from utils.utils_for_unit_tests import compare
 
 
-class TestAliasVault:
-    """Test cases for AliasVault class."""
+def _get_config(name: str) -> str | None:
+    """Signature of the settings reader injected in the vault."""
 
-    def test_get_valid_returns_target_setting_value(self) -> None:
-        """Test get returns the value of the setting the key names."""
-        get_config = MagicMock(return_value="super-secret")
-        vault = AliasVault(get_config=get_config)
 
-        result = vault.get("db_password_prod")
+def test_get_valid_returns_target_setting_value(mocker) -> None:
+    vault = AliasVault(get_config=mocker.create_autospec(_get_config, return_value="super-secret"))
 
-        get_config.assert_called_once_with("db_password_prod")
-        assert compare("eq", result, "super-secret")
+    assert compare("eq", vault.get("db_password_prod"), "super-secret")
 
-    def test_get_valid_returns_empty_target_value(self) -> None:
-        """Test get returns an empty string target value instead of raising."""
-        vault = AliasVault(get_config=MagicMock(return_value=""))
 
-        assert compare("eq", vault.get("empty_setting"), "")
+def test_get_valid_reads_the_key_as_setting_name(mocker) -> None:
+    get_config = mocker.create_autospec(_get_config, return_value="x")
 
-    def test_get_invalid_raises_runtime_error_when_target_undefined(self) -> None:
-        """Test get raises RuntimeError when the target setting is undefined."""
-        vault = AliasVault(get_config=MagicMock(return_value=None))
+    AliasVault(get_config=get_config).get("db_password_prod")
 
-        with pytest.raises(RuntimeError, match="'missing_setting' is not defined"):
-            vault.get("missing_setting")
+    get_config.assert_called_once_with("db_password_prod")
+
+
+def test_get_valid_returns_empty_target_value(mocker) -> None:
+    vault = AliasVault(get_config=mocker.create_autospec(_get_config, return_value=""))
+
+    assert compare("eq", vault.get("empty_setting"), "")
+
+
+def test_get_invalid_raises_runtime_error_when_target_undefined(mocker) -> None:
+    vault = AliasVault(get_config=mocker.create_autospec(_get_config, return_value=None))
+
+    with pytest.raises(RuntimeError, match="'missing_setting' is not defined"):
+        vault.get("missing_setting")

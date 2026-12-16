@@ -8,7 +8,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     field_serializer,
-    field_validator, computed_field,
+    field_validator,
 )
 
 from utils.product import Product
@@ -52,7 +52,7 @@ class Bundle(BaseModel):
     @classmethod
     def from_name(cls, name: str) -> "Bundle":
         name, version = name.rsplit("-", 1)
-        return cls(name=name, version=Version.parse(version))
+        return cls(name=name, version=Version.parse(version), versions=[])
 
     @classmethod
     def from_json(cls, json_content: str | dict[str, Any]) -> "Bundle":

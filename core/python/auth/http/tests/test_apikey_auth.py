@@ -9,27 +9,12 @@ from utils.utils_for_unit_tests import compare
 
 
 @pytest.mark.parametrize(
-    "params, expected_header, expected_value",
-    [
-        (
-            {"secret": SecretStr("my-key")},
-            "X-Api-Key",
-            "APIKey my-key",
-        ),
-        (
-            {"secret": SecretStr("k"), "header_name": "X-Api-Key"},
-            "X-Api-Key",
-            "APIKey k",
-        ),
-    ],
+    "attribute, expected",
+    [("header_name", "X-Api-Key"), ("prefix", "APIKey"), ("header_value", "APIKey my-key")],
 )
-def test_apikeyauth_valid_uses_api_key_header(
-    params: dict, expected_header: str, expected_value: str
-) -> None:
-    auth = ApikeyAuth(**params)
-    assert compare("eq", auth.header_name, expected_header)
-    assert compare("eq", auth.header_value, expected_value)
-    assert compare("eq", auth.prefix, "APIKey")
+def test_apikeyauth_valid_defaults(attribute: str, expected: str) -> None:
+    auth = ApikeyAuth(secret=SecretStr("my-key"))
+    assert compare("eq", getattr(auth, attribute), expected)
 
 
 def test_authflow_valid_sets_x_api_key_header() -> None:
@@ -41,10 +26,8 @@ def test_authflow_valid_sets_x_api_key_header() -> None:
 
 @pytest.mark.parametrize(
     "params, expected",
-    [
-        ({"secret": SecretStr("")}, ValidationError),
-        ({}, ValidationError),
-    ],
+    [({"secret": SecretStr("")}, ValidationError), ({}, ValidationError)],
+    ids=["empty-secret", "missing-secret"],
 )
 def test_apikeyauth_invalid_rejects_bad_secret(params: dict, expected: type[BaseException]) -> None:
     with pytest.raises(expected):

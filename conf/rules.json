@@ -44,6 +44,17 @@
         ]
     },
     {
+        "source": "infra",
+        "target": "infra",
+        "action": "link",
+        "includes": [
+            "**/*.py",
+            "**/*.so",
+            "**/*.json",
+            "**/*.sql"
+        ]
+    },
+    {
         "source": "bin",
         "action": "link",
         "excludes": [

@@ -18,10 +18,7 @@ BitbucketPassword: TypeAlias = Annotated[
 class BasicBitbucketCredentials(BaseSettings):
     """Bitbucket credentials for HTTP basic authentication."""
 
-    model_config = SettingsConfigDict(
-        extra="ignore",
-        env_prefix="BITBUCKET_"
-    )
+    model_config = SettingsConfigDict(extra="ignore", env_prefix="BITBUCKET_")
 
     username: BitbucketUsername
     password: BitbucketPassword

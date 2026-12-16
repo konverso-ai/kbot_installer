@@ -1,265 +1,235 @@
 """Tests for nexus_storage module."""
 
-import tempfile
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
-
-import pytest
+from typing import Any
+from unittest.mock import NonCallableMagicMock
 
 import httpx
+import pytest
+from pytest_mock import MockerFixture
+
 from service.errors import NexusHttpError
+from service.nexus_file import NexusFile
 from storage.nexus_storage import NexusStorage
 from utils.utils_for_unit_tests import compare
 
 
-class TestNexusStorage:
-    """Test cases for NexusStorage class."""
-
-    @pytest.fixture
-    def storage(self) -> NexusStorage:
-        """Create a NexusStorage instance for testing."""
-        return NexusStorage(domain="konverso.ai", repository="kbot_raw", auth=None)
-
-    @pytest.fixture
-    def storage_with_auth(self) -> NexusStorage:
-        """Create a NexusStorage instance with authentication."""
-        mock_auth = MagicMock(spec=httpx.Auth)
-        return NexusStorage(
-            domain="konverso.ai",
-            repository="kbot_raw",
-            auth=mock_auth,
-        )
-
-    def test_initialization_valid_sets_attributes(self) -> None:
-        """Test NexusStorage initialization."""
-        storage = NexusStorage("konverso.ai", "kbot_raw")
-
-        assert compare("eq", storage.domain, "konverso.ai")
-        assert compare("eq", storage.repository, "kbot_raw")
-        assert compare("eq", storage._auth, None)
-
-    def test_get_name_valid_returns_name(self) -> None:
-        """Test get_name returns the storage identifier."""
-        storage = NexusStorage("konverso.ai", "kbot_raw")
-
-        assert compare("eq", storage.get_name(), "nexus")
-
-    def test_initialization_valid_with_auth(self) -> None:
-        """Test NexusStorage initialization with authentication."""
-        mock_auth = MagicMock(spec=httpx.Auth)
-        storage = NexusStorage("konverso.ai", "kbot_raw", mock_auth)
-
-        assert compare("eq", storage.domain, "konverso.ai")
-        assert compare("eq", storage.repository, "kbot_raw")
-        assert compare("eq", storage._auth, mock_auth)
-
-    def test_normalize_key_valid_returns_empty_for_missing_path(
-        self, storage: NexusStorage
-    ) -> None:
-        """Test _normalize_key returns an empty string for missing paths."""
-        assert compare("eq", storage._normalize_key(None), "")
-
-    def test_list_folders_valid_skips_files_without_subfolders(
-        self, storage: NexusStorage
-    ) -> None:
-        """Test list_folders ignores files directly inside the path."""
-        mock_files = [
-            MagicMock(path="/kbot_raw/releases/readme.txt"),
-            MagicMock(path="/kbot_raw/releases/app/file.tar.gz"),
-        ]
-        mock_service = MagicMock()
-        mock_service.list_repository = AsyncMock(
-            return_value=MagicMock(__iter__=MagicMock(return_value=iter(mock_files)))
-        )
-        storage._service = mock_service
-
-        assert compare("eq", list(storage.list_folders("releases/")), ["app"])
-
-    def test_normalize_key_valid_strips_repository_prefix(
-        self, storage: NexusStorage
-    ) -> None:
-        """Test _normalize_key removes the repository prefix from paths."""
-        assert compare(
-            "eq",
-            storage._normalize_key("/kbot_raw/folder/file.tar.gz"),
-            "folder/file.tar.gz",
-        )
-
-    def test_normalize_prefix_valid_appends_trailing_slash(
-        self, storage: NexusStorage
-    ) -> None:
-        """Test _normalize_prefix appends a trailing slash."""
-        assert compare("eq", storage._normalize_prefix("folder"), "folder/")
-
-    def test_get_valid_returns_none_on_download_error(
-        self, storage: NexusStorage
-    ) -> None:
-        """Test get returns None when download fails."""
-        mock_service = MagicMock()
-        mock_service.file_exists = AsyncMock(return_value=True)
-        mock_service.get_file = AsyncMock(side_effect=RuntimeError("boom"))
-        storage._service = mock_service
-
-        assert compare("eq", storage.get("file.txt"), None)
-
-    def test_list_files_in_folder_valid_yields_direct_children(
-        self, storage: NexusStorage
-    ) -> None:
-        """Test list_files_in_folder yields files directly inside a folder."""
-        mock_files = [
-            MagicMock(path="/kbot_raw/folder/file.tar.gz"),
-            MagicMock(path="/kbot_raw/folder/sub/file.tar.gz"),
-        ]
-        mock_service = MagicMock()
-        mock_service.list_repository = AsyncMock(
-            return_value=MagicMock(__iter__=MagicMock(return_value=iter(mock_files)))
-        )
-        storage._service = mock_service
-
-        assert compare(
-            "eq",
-            list(storage.list_files_in_folder("folder/")),
-            ["folder/file.tar.gz"],
-        )
-
-    def test_list_folders_valid_deduplicates_folder_names(
-        self, storage: NexusStorage
-    ) -> None:
-        """Test list_folders yields each folder name only once."""
-        mock_files = [
-            MagicMock(path="/kbot_raw/releases/app/a.tar.gz"),
-            MagicMock(path="/kbot_raw/releases/app/b.tar.gz"),
-        ]
-        mock_service = MagicMock()
-        mock_service.list_repository = AsyncMock(
-            return_value=MagicMock(__iter__=MagicMock(return_value=iter(mock_files)))
-        )
-        storage._service = mock_service
-
-        assert compare("eq", list(storage.list_folders("releases/")), ["app"])
-
-    def test_repository_path_valid_builds_path(self, storage: NexusStorage) -> None:
-        """Test _repository_path builds the repository path."""
-        assert compare(
-            "eq",
-            storage._repository_path("test_repo.tar.gz"),
-            "/kbot_raw/test_repo.tar.gz",
-        )
-
-    def test_exists_valid_returns_true(self, storage: NexusStorage) -> None:
-        """Test exists returns True when the object is reachable."""
-        mock_service = MagicMock()
-        mock_service.file_exists = AsyncMock(return_value=True)
-        storage._service = mock_service
-
-        assert compare("eq", storage.exists("test_repo.tar.gz"), True)
-        mock_service.file_exists.assert_awaited_once_with(
-            "/kbot_raw/test_repo.tar.gz"
-        )
-
-    def test_exists_valid_returns_false(self, storage: NexusStorage) -> None:
-        """Test exists returns False when the object is missing."""
-        mock_service = MagicMock()
-        mock_service.file_exists = AsyncMock(return_value=False)
-        storage._service = mock_service
-
-        assert compare("eq", storage.exists("missing.tar.gz"), False)
-
-    def test_download_valid_calls_service(self, storage: NexusStorage) -> None:
-        """Test download delegates to NexusService.download_and_extract."""
-        mock_service = MagicMock()
-        mock_service.download_and_extract = AsyncMock(return_value=None)
-        storage._service = mock_service
-
-        with tempfile.TemporaryDirectory() as temp_dir:
-            target_dir = Path(temp_dir) / "extracted"
-            target_dir.mkdir()
-            storage.download("test_repo.tar.gz", str(target_dir))
-
-        mock_service.download_and_extract.assert_awaited_once_with(
-            "/kbot_raw/test_repo.tar.gz",
-            str(target_dir),
-        )
-
-    def test_get_valid_returns_content(self, storage: NexusStorage) -> None:
-        """Test get returns decoded object content."""
-        mock_service = MagicMock()
-        mock_service.file_exists = AsyncMock(return_value=True)
-
-        def write_file(_path: str, local_path: str) -> None:
-            Path(local_path).write_text("hello", encoding="utf-8")
-
-        mock_service.get_file = AsyncMock(side_effect=write_file)
-        storage._service = mock_service
-
-        assert compare("eq", storage.get("file.txt"), "hello")
-
-    def test_get_valid_returns_none_when_missing(
-        self, storage: NexusStorage
-    ) -> None:
-        """Test get returns None when the object does not exist."""
-        with patch.object(storage, "exists", return_value=False):
-            assert compare("eq", storage.get("missing.txt"), None)
-
-    def test_list_valid_yields_matching_keys(self, storage: NexusStorage) -> None:
-        """Test list yields keys under the requested prefix."""
-        mock_file = MagicMock()
-        mock_file.path = "/kbot_raw/folder/file.tar.gz"
-        mock_files = MagicMock()
-        mock_files.__iter__ = MagicMock(return_value=iter([mock_file]))
-        mock_service = MagicMock()
-        mock_service.list_repository = AsyncMock(return_value=mock_files)
-        storage._service = mock_service
-
-        assert compare(
-            "eq",
-            list(storage.list("folder/")),
-            ["folder/file.tar.gz"],
-        )
-
-    def test_list_folders_valid_yields_direct_children(
-        self, storage: NexusStorage
-    ) -> None:
-        """Test list_folders yields folders directly inside the path."""
-        mock_files = [
-            MagicMock(path="/kbot_raw/releases/app/file.tar.gz"),
-            MagicMock(path="/kbot_raw/releases/lib/file.tar.gz"),
-        ]
-        mock_service = MagicMock()
-        mock_service.list_repository = AsyncMock(
-            return_value=MagicMock(__iter__=MagicMock(return_value=iter(mock_files)))
-        )
-        storage._service = mock_service
-
-        assert compare("eq", list(storage.list_folders("releases/")), ["app", "lib"])
-
-    @pytest.mark.parametrize(
-        "method_name",
-        ["set", "delete", "delete_folder", "restore_soft_deleted_blob"],
+def test_nexusstorage_valid_sets_attributes(nexus_storage: NexusStorage) -> None:
+    """Constructor stores domain, repository and auth."""
+    assert compare(
+        "eq",
+        (nexus_storage.domain, nexus_storage.repository, nexus_storage._auth),
+        ("konverso.ai", "kbot_raw", None),
     )
-    def test_unsupported_methods_invalid_raise_not_implemented(
-        self, storage: NexusStorage, method_name: str
-    ) -> None:
-        """Test unsupported storage operations raise NotImplementedError."""
-        method = getattr(storage, method_name)
-        with pytest.raises(NotImplementedError):
-            if method_name == "set":
-                method("key", "value")
-            elif method_name == "restore_soft_deleted_blob":
-                method("key")
-            else:
-                method("key")
 
-    def test_download_invalid_propagates_http_error(
-        self, storage: NexusStorage
-    ) -> None:
-        """Test download propagates Nexus HTTP errors."""
-        mock_service = MagicMock()
-        mock_service.download_and_extract = AsyncMock(
-            side_effect=NexusHttpError(404, "Not found")
-        )
-        storage._service = mock_service
 
-        with tempfile.TemporaryDirectory() as temp_dir:
-            with pytest.raises(NexusHttpError):
-                storage.download("missing.tar.gz", temp_dir)
+def test_nexusstorage_valid_builds_service_with_auth(
+    mocker: MockerFixture, mock_nexus_service_class: NonCallableMagicMock
+) -> None:
+    """Constructor builds the NexusService with host and auth."""
+    auth = mocker.create_autospec(httpx.Auth, instance=True, spec_set=True)
+    NexusStorage("konverso.ai", "kbot_raw", auth)
+
+    mock_nexus_service_class.assert_called_once_with(host="konverso.ai", auth=auth)
+
+
+def test_getname_valid_returns_name(nexus_storage: NexusStorage) -> None:
+    """get_name returns the storage identifier."""
+    assert compare("eq", nexus_storage.get_name(), "nexus")
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        (None, ""),
+        ("", ""),
+        ("/kbot_raw/folder/file.tar.gz", "folder/file.tar.gz"),
+        ("other/file.tar.gz", "other/file.tar.gz"),
+    ],
+    ids=["none", "empty", "strips_repository", "keeps_foreign_path"],
+)
+def test_normalizekey_valid_strips_repository_prefix(
+    nexus_storage: NexusStorage, path: str | None, expected: str
+) -> None:
+    """_normalize_key removes the leading slash and repository prefix."""
+    assert compare("eq", nexus_storage._normalize_key(path), expected)
+
+
+@pytest.mark.parametrize(
+    ("prefix", "expected"),
+    [("", ""), ("folder", "folder/"), ("/folder/", "folder/")],
+)
+def test_normalizeprefix_valid_appends_trailing_slash(nexus_storage: NexusStorage, prefix: str, expected: str) -> None:
+    """_normalize_prefix strips the leading slash and appends a trailing one."""
+    assert compare("eq", nexus_storage._normalize_prefix(prefix), expected)
+
+
+@pytest.mark.parametrize("key", ["test_repo.tar.gz", "/test_repo.tar.gz"])
+def test_repositorypath_valid_builds_path(nexus_storage: NexusStorage, key: str) -> None:
+    """_repository_path builds the absolute repository path."""
+    assert compare("eq", nexus_storage._repository_path(key), "/kbot_raw/test_repo.tar.gz")
+
+
+@pytest.mark.parametrize("found", [True, False])
+def test_exists_valid_returns_service_answer(
+    nexus_storage: NexusStorage, mock_nexus_service: NonCallableMagicMock, found: bool
+) -> None:
+    """exists returns what the service reports."""
+    mock_nexus_service.file_exists.return_value = found
+
+    assert compare("is", nexus_storage.exists("test_repo.tar.gz"), found)
+
+
+def test_exists_valid_queries_repository_path(
+    nexus_storage: NexusStorage, mock_nexus_service: NonCallableMagicMock
+) -> None:
+    """exists asks the service about the repository path."""
+    nexus_storage.exists("test_repo.tar.gz")
+
+    mock_nexus_service.file_exists.assert_awaited_once_with("/kbot_raw/test_repo.tar.gz")
+
+
+def test_get_valid_returns_content(nexus_storage: NexusStorage, mock_nexus_service: NonCallableMagicMock) -> None:
+    """get returns the decoded object content."""
+    mock_nexus_service.file_exists.return_value = True
+    mock_nexus_service.get_file.side_effect = lambda _path, local: Path(local).write_text("hello", encoding="utf-8")
+
+    assert compare("eq", nexus_storage.get("file.txt"), "hello")
+
+
+def test_get_valid_returns_none_when_missing(
+    nexus_storage: NexusStorage, mock_nexus_service: NonCallableMagicMock
+) -> None:
+    """get returns None when the object does not exist."""
+    mock_nexus_service.file_exists.return_value = False
+
+    assert compare("is", nexus_storage.get("missing.txt"), None)
+
+
+def test_get_valid_returns_none_on_download_error(
+    nexus_storage: NexusStorage, mock_nexus_service: NonCallableMagicMock
+) -> None:
+    """get returns None when download fails."""
+    mock_nexus_service.file_exists.return_value = True
+    mock_nexus_service.get_file.side_effect = RuntimeError("boom")
+
+    assert compare("is", nexus_storage.get("file.txt"), None)
+
+
+def test_download_valid_calls_service(
+    nexus_storage: NexusStorage, mock_nexus_service: NonCallableMagicMock, tmp_path: Path
+) -> None:
+    """download delegates to NexusService.download_and_extract."""
+    nexus_storage.download("test_repo.tar.gz", str(tmp_path))
+
+    mock_nexus_service.download_and_extract.assert_awaited_once_with("/kbot_raw/test_repo.tar.gz", str(tmp_path))
+
+
+def test_download_invalid_propagates_http_error(
+    nexus_storage: NexusStorage, mock_nexus_service: NonCallableMagicMock, tmp_path: Path
+) -> None:
+    """download propagates Nexus HTTP errors."""
+    mock_nexus_service.download_and_extract.side_effect = NexusHttpError(404, "Not found")
+
+    with pytest.raises(NexusHttpError):
+        nexus_storage.download("missing.tar.gz", str(tmp_path))
+
+
+@pytest.mark.parametrize(
+    ("method_name", "args"),
+    [
+        ("set", ("key", "value")),
+        ("delete", ("key",)),
+        ("delete_folder", ("key",)),
+        ("restore_soft_deleted_blob", ("key",)),
+    ],
+)
+def test_unsupported_invalid_raise_not_implemented(
+    nexus_storage: NexusStorage, method_name: str, args: tuple[Any, ...]
+) -> None:
+    """Unsupported storage operations raise NotImplementedError."""
+    with pytest.raises(NotImplementedError):
+        getattr(nexus_storage, method_name)(*args)
+
+
+@pytest.mark.parametrize(
+    ("prefix", "paths", "expected"),
+    [
+        ("", ["/kbot_raw/a.tar.gz", "/kbot_raw/f/b.tar.gz"], ["a.tar.gz", "f/b.tar.gz"]),
+        ("folder/", ["/kbot_raw/folder/a", "/kbot_raw/other/b"], ["folder/a"]),
+        ("folder", ["/kbot_raw/folder/a", "/kbot_raw/folder2/b"], ["folder/a"]),
+    ],
+    ids=["no_prefix", "slash_prefix", "bare_prefix"],
+)
+def test_list_valid_yields_matching_keys(
+    nexus_storage: NexusStorage,
+    mock_nexus_service: NonCallableMagicMock,
+    prefix: str,
+    paths: list[str],
+    expected: list[str],
+) -> None:
+    """list yields keys under the requested prefix."""
+    mock_nexus_service.list_repository.return_value = [NexusFile(path=p) for p in paths]
+
+    assert compare("eq", list(nexus_storage.list(prefix)), expected)
+
+
+@pytest.mark.parametrize(
+    ("folder", "paths", "expected"),
+    [
+        (
+            "folder/",
+            ["/kbot_raw/folder/file.tar.gz", "/kbot_raw/folder/sub/file.tar.gz"],
+            ["folder/file.tar.gz"],
+        ),
+        ("", ["/kbot_raw/a.tar.gz", "/kbot_raw/f/b.tar.gz"], ["a.tar.gz"]),
+        ("folder/", ["/kbot_raw/folder/sub/"], ["folder/sub/"]),
+    ],
+    ids=["skips_nested", "root", "keeps_directory_entry"],
+)
+def test_listfilesinfolder_valid_yields_direct_children(
+    nexus_storage: NexusStorage,
+    mock_nexus_service: NonCallableMagicMock,
+    folder: str,
+    paths: list[str],
+    expected: list[str],
+) -> None:
+    """list_files_in_folder yields only the entries directly inside the folder."""
+    mock_nexus_service.list_repository.return_value = [NexusFile(path=p) for p in paths]
+
+    assert compare("eq", list(nexus_storage.list_files_in_folder(folder)), expected)
+
+
+@pytest.mark.parametrize(
+    ("path", "paths", "expected"),
+    [
+        (
+            "releases/",
+            ["/kbot_raw/releases/app/f.tar.gz", "/kbot_raw/releases/lib/f.tar.gz"],
+            ["app", "lib"],
+        ),
+        (
+            "releases/",
+            ["/kbot_raw/releases/readme.txt", "/kbot_raw/releases/app/f.tar.gz"],
+            ["app"],
+        ),
+        (
+            "releases/",
+            ["/kbot_raw/releases/app/a.tar.gz", "/kbot_raw/releases/app/b.tar.gz"],
+            ["app"],
+        ),
+        ("", ["/kbot_raw/app/a.tar.gz", "/kbot_raw/top.txt"], ["app"]),
+    ],
+    ids=["direct_children", "skips_files", "deduplicates", "root"],
+)
+def test_listfolders_valid_yields_direct_children(
+    nexus_storage: NexusStorage,
+    mock_nexus_service: NonCallableMagicMock,
+    path: str,
+    paths: list[str],
+    expected: list[str],
+) -> None:
+    """list_folders yields each folder directly inside the path once."""
+    mock_nexus_service.list_repository.return_value = [NexusFile(path=p) for p in paths]
+
+    assert compare("eq", list(nexus_storage.list_folders(path)), expected)

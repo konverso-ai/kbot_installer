@@ -2,60 +2,44 @@
 
 import pytest
 
-from credentials.bitbucket.basic_bitbucket_credentials import (
-    BasicBitbucketCredentials,
-)
+from credentials.bitbucket.basic_bitbucket_credentials import BasicBitbucketCredentials
 from utils.utils_for_unit_tests import compare
 
 
 @pytest.mark.parametrize(
-    "env, expected_missing",
+    ("kwargs", "expected"),
     [
-        ({}, ["BITBUCKET_USERNAME", "BITBUCKET_APP_PASSWORD"]),
-        (
-            {
-                "BITBUCKET_USERNAME": "user",
-                "BITBUCKET_APP_PASSWORD": "app-password",
-            },
-            [],
+        pytest.param({}, ["BITBUCKET_USERNAME", "BITBUCKET_APP_PASSWORD"], id="none"),
+        pytest.param({"username": "u"}, ["BITBUCKET_APP_PASSWORD"], id="username-only"),
+        pytest.param({"BITBUCKET_APP_PASSWORD": "p"}, ["BITBUCKET_USERNAME"], id="password-only"),
+        pytest.param({"username": "u", "BITBUCKET_APP_PASSWORD": "p"}, [], id="both"),
+    ],
+)
+def test_missingenvvars_valid_lists_unset_variables(kwargs: dict[str, str], expected: list[str]) -> None:
+    """Test missing_env_vars lists the unset variables."""
+    assert compare("eq", BasicBitbucketCredentials(**kwargs).missing_env_vars(), expected)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected"),
+    [
+        pytest.param({}, {}, id="none"),
+        pytest.param({"username": "u"}, {}, id="username-only"),
+        pytest.param({"BITBUCKET_APP_PASSWORD": "p"}, {}, id="password-only"),
+        pytest.param(
+            {"username": "u", "BITBUCKET_APP_PASSWORD": "p"},
+            {"username": "u", "password": "p"},
+            id="both",
         ),
     ],
 )
-def test_missingenvvars_valid_reports_gaps(
-    monkeypatch: pytest.MonkeyPatch,
-    env: dict[str, str],
-    expected_missing: list[str],
-) -> None:
-    for key in ("BITBUCKET_USERNAME", "BITBUCKET_APP_PASSWORD"):
-        monkeypatch.delenv(key, raising=False)
-    for key, value in env.items():
-        monkeypatch.setenv(key, value)
-
-    creds = BasicBitbucketCredentials()
-    assert compare("eq", creds.missing_env_vars(), expected_missing)
+def test_authkwargs_valid_requires_both_fields(kwargs: dict[str, str], expected: dict[str, object]) -> None:
+    """Test auth_kwargs is empty unless username and password are set."""
+    assert compare("eq", BasicBitbucketCredentials(**kwargs).auth_kwargs(), expected)
 
 
-def test_authkwargs_valid_returns_username_and_password(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Test auth_kwargs returns username/password when both are set."""
-    monkeypatch.setenv("BITBUCKET_USERNAME", "user")
-    monkeypatch.setenv("BITBUCKET_APP_PASSWORD", "app-password")
+def test_username_valid_read_from_prefixed_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test the username is read from BITBUCKET_USERNAME."""
+    monkeypatch.setenv("BITBUCKET_USERNAME", "env-user")
 
-    creds = BasicBitbucketCredentials()
-    assert compare(
-        "eq",
-        creds.auth_kwargs(),
-        {"username": "user", "password": "app-password"},
-    )
-
-
-def test_authkwargs_invalid_returns_empty_when_missing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Test auth_kwargs returns an empty dict when credentials are incomplete."""
-    monkeypatch.delenv("BITBUCKET_USERNAME", raising=False)
-    monkeypatch.delenv("BITBUCKET_APP_PASSWORD", raising=False)
-
-    creds = BasicBitbucketCredentials()
-    assert compare("eq", creds.auth_kwargs(), {})
+    assert compare("eq", BasicBitbucketCredentials().username, "env-user")

@@ -1,44 +1,39 @@
 """Tests for auth.http.factory module."""
 
-import pytest
-from pydantic import SecretStr
-
-from auth.http.apikey_auth import ApikeyAuth
-from auth.http.basic_auth import BasicAuth
-from auth.http.bearer_auth import BearerAuth
 from auth.http.factory import add_http_auth
 from utils.utils_for_unit_tests import compare
 
 
-@pytest.mark.parametrize(
-    "name, params, expected_type",
-    [
-        (
-            "basic",
-            {"username": "u", "password": SecretStr("p")},
-            BasicAuth,
-        ),
-        ("bearer", {"secret": SecretStr("token")}, BearerAuth),
-        ("apikey", {"secret": SecretStr("key")}, ApikeyAuth),
-    ],
-)
-def test_addhttpauth_valid_builds_auth_instance(
-    name: str,
-    params: dict,
-    expected_type: type,
+def test_addhttpauth_valid_builds_module_name(
+    mock_build_module_name, mock_build_class_name, mock_factory_function
 ) -> None:
-    auth = add_http_auth(name, **params)
-    assert compare("eq", isinstance(auth, expected_type), True)
+    _ = add_http_auth("basic")
+    mock_build_module_name.assert_called_once_with("basic", "auth")
 
 
-@pytest.mark.parametrize(
-    "name, params, expected",
-    [
-        ("unknown", {}, ImportError),
-    ],
-)
-def test_addhttpauth_invalid_unknown_name(
-    name: str, params: dict, expected: type[BaseException]
+def test_addhttpauth_valid_builds_class_name(
+    mock_build_module_name, mock_build_class_name, mock_factory_function
 ) -> None:
-    with pytest.raises(expected):
-        _ = add_http_auth(name, **params)
+    _ = add_http_auth("basic")
+    mock_build_class_name.assert_called_once_with("basic", "auth")
+
+
+def test_addhttpauth_valid_loads_class_from_http_package(
+    mock_build_module_name, mock_build_class_name, mock_factory_function
+) -> None:
+    _ = add_http_auth("basic")
+    mock_factory_function.assert_called_once_with("auth.http.basic_auth", "BasicAuth")
+
+
+def test_addhttpauth_valid_passes_kwargs_to_class(
+    mock_build_module_name, mock_build_class_name, mock_factory_function
+) -> None:
+    _ = add_http_auth("basic", username="u")
+    mock_factory_function.return_value.assert_called_once_with(username="u")
+
+
+def test_addhttpauth_valid_returns_instance(
+    mock_build_module_name, mock_build_class_name, mock_factory_function
+) -> None:
+    result = add_http_auth("basic")
+    assert compare("is", result, mock_factory_function.return_value.return_value)

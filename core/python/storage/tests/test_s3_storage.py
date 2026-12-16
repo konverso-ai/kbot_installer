@@ -1,431 +1,441 @@
 """Tests for s3_storage module."""
 
 import logging
-import tempfile
 from io import BytesIO
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import NonCallableMagicMock
 
 import pytest
 from botocore.exceptions import ClientError, NoCredentialsError
+from pytest_mock import MockerFixture
 
 from storage.s3_storage import S3Storage
 from utils.utils_for_unit_tests import compare
 
 
-@pytest.fixture
-def s3_client() -> MagicMock:
-    """Create a mock S3 client."""
-    return MagicMock()
+def _client_error(code: str, operation: str = "GetObject") -> ClientError:
+    return ClientError({"Error": {"Code": code, "Message": "msg"}}, operation)
 
 
-@pytest.fixture
-def backend(s3_client: MagicMock) -> MagicMock:
-    """Create a mock S3 backend."""
-    mock_backend = MagicMock()
-    mock_backend.get_client.return_value = s3_client
-    return mock_backend
+def test_s3storage_valid_sets_attributes(mock_s3_backend: NonCallableMagicMock) -> None:
+    """Constructor stores backend, bucket and cluster."""
+    instance = S3Storage(backend=mock_s3_backend, bucket_name="my-bucket", cluster_name="cluster")
 
-
-@pytest.fixture
-def storage(backend: MagicMock) -> S3Storage:
-    """Create an S3Storage instance for testing."""
-    return S3Storage(backend=backend, bucket_name="test-bucket")
-
-
-class TestS3Storage:
-    """Test cases for S3Storage class."""
-
-    def test_s3storage_valid_sets_attributes(self, backend: MagicMock) -> None:
-        """Test S3Storage initialization."""
-        instance = S3Storage(backend=backend, bucket_name="my-bucket", cluster_name="cluster")
-
-        assert compare("eq", instance.bucket_name, "my-bucket")
-        assert compare("eq", instance.cluster_name, "cluster")
-        assert compare("eq", instance._backend, backend)
-
-    def test_get_name_valid_returns_name(self, storage: S3Storage) -> None:
-        """Test get_name returns the storage identifier."""
-        assert compare("eq", storage.get_name(), "s3")
-
-    @pytest.mark.parametrize(
-        "key, cluster_name, expected",
-        [
-            ("file.txt", None, "file.txt"),
-            ("file.txt", "cluster", "cluster/file.txt"),
-        ],
+    assert compare(
+        "eq",
+        (instance.bucket_name, instance.cluster_name, instance._backend),
+        ("my-bucket", "cluster", mock_s3_backend),
     )
-    def test_prefixed_key_valid_builds_key(
-        self,
-        backend: MagicMock,
-        key: str,
-        cluster_name: str | None,
-        expected: str,
-    ) -> None:
-        """Test _prefixed_key applies the cluster prefix when configured."""
-        instance = S3Storage(backend=backend, bucket_name="bucket", cluster_name=cluster_name)
-        assert compare("eq", instance._prefixed_key(key), expected)
 
-    @pytest.mark.parametrize(
-        "prefix, cluster_name, expected",
-        [
-            ("", None, ""),
-            ("folder", None, "folder/"),
-            ("", "cluster", "cluster/"),
-            ("folder", "cluster", "cluster/folder/"),
-        ],
+
+def test_get_name_valid_returns_name(s3_storage: S3Storage) -> None:
+    """get_name returns the storage identifier."""
+    assert compare("eq", s3_storage.get_name(), "s3")
+
+
+def test_get_bucket_name_valid_returns_bucket(s3_storage: S3Storage) -> None:
+    """get_bucket_name returns the configured bucket."""
+    assert compare("eq", s3_storage.get_bucket_name(), "test-bucket")
+
+
+@pytest.mark.parametrize(
+    ("new_name", "expected"),
+    [("  new-bucket  ", "new-bucket"), ("   ", "test-bucket")],
+    ids=["strips_whitespace", "ignores_blank"],
+)
+def test_set_bucket_name_valid_updates_bucket(s3_storage: S3Storage, new_name: str, expected: str) -> None:
+    """set_bucket_name strips the name and ignores blank values."""
+    s3_storage.set_bucket_name(new_name)
+    assert compare("eq", s3_storage.bucket_name, expected)
+
+
+@pytest.mark.parametrize(
+    ("key", "cluster_name", "expected"),
+    [("file.txt", None, "file.txt"), ("file.txt", "cluster", "cluster/file.txt")],
+)
+def test_prefixedkey_valid_builds_key(
+    mock_s3_backend: NonCallableMagicMock,
+    key: str,
+    cluster_name: str | None,
+    expected: str,
+) -> None:
+    """_prefixed_key applies the cluster prefix when configured."""
+    instance = S3Storage(mock_s3_backend, "bucket", cluster_name=cluster_name)
+    assert compare("eq", instance._prefixed_key(key), expected)
+
+
+@pytest.mark.parametrize(
+    ("prefix", "cluster_name", "expected"),
+    [
+        ("", None, ""),
+        ("folder", None, "folder/"),
+        ("folder/", None, "folder/"),
+        ("", "cluster", "cluster/"),
+        ("folder", "cluster", "cluster/folder/"),
+    ],
+)
+def test_storageprefix_valid_builds_prefix(
+    mock_s3_backend: NonCallableMagicMock,
+    prefix: str,
+    cluster_name: str | None,
+    expected: str,
+) -> None:
+    """_storage_prefix normalizes list prefixes."""
+    instance = S3Storage(mock_s3_backend, "bucket", cluster_name=cluster_name)
+    assert compare("eq", instance._storage_prefix(prefix), expected)
+
+
+def test_gets3client_valid_returns_backend_client(s3_storage: S3Storage, mock_s3_client: NonCallableMagicMock) -> None:
+    """_get_s3_client returns the client of the backend."""
+    assert compare("is", s3_storage._get_s3_client(), mock_s3_client)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("hello", b"hello"), (b"\x00\x01", b"\x00\x01")],
+    ids=["string_encoded", "bytes_untouched"],
+)
+def test_set_valid_uploads_content(
+    s3_storage: S3Storage,
+    mock_s3_client: NonCallableMagicMock,
+    value: str | bytes,
+    expected: bytes,
+) -> None:
+    """set uploads encoded strings and raw bytes."""
+    s3_storage.set("file.txt", value)
+
+    mock_s3_client.put_object.assert_called_once_with(Bucket="test-bucket", Key="file.txt", Body=expected)
+
+
+def test_set_valid_aborts_without_client(s3_storage_no_client: S3Storage, mock_s3_client: NonCallableMagicMock) -> None:
+    """set uploads nothing when the S3 client is unavailable."""
+    s3_storage_no_client.set("file.txt", "hello")
+    mock_s3_client.put_object.assert_not_called()
+
+
+def test_set_valid_swallows_upload_errors(s3_storage: S3Storage, mock_s3_client: NonCallableMagicMock) -> None:
+    """set logs and swallows upload failures."""
+    mock_s3_client.put_object.side_effect = RuntimeError("boom")
+    s3_storage.set("file.txt", "hello")
+    mock_s3_client.put_object.assert_called_once()
+
+
+def test_get_valid_returns_decoded_content(s3_storage: S3Storage, mock_s3_client: NonCallableMagicMock) -> None:
+    """get returns decoded object content."""
+    mock_s3_client.get_object.return_value = {"Body": BytesIO(b"hello")}
+
+    assert compare("eq", s3_storage.get("file.txt"), "hello")
+
+
+def test_get_valid_returns_none_without_client(s3_storage_no_client: S3Storage) -> None:
+    """get returns None when the S3 client is unavailable."""
+    assert compare("is", s3_storage_no_client.get("file.txt"), None)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        _client_error("NoSuchKey"),
+        _client_error("500"),
+        RuntimeError("boom"),
+    ],
+    ids=["no_such_key", "other_client_error", "generic_error"],
+)
+def test_get_valid_returns_none_on_error(
+    s3_storage: S3Storage, mock_s3_client: NonCallableMagicMock, error: Exception
+) -> None:
+    """get returns None on retrieval errors."""
+    mock_s3_client.get_object.side_effect = error
+
+    assert compare("is", s3_storage.get("file.txt"), None)
+
+
+def test_get_valid_stays_quiet_on_nosuchkey(
+    s3_storage: S3Storage,
+    mock_s3_client: NonCallableMagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """get logs nothing at warning level when the object does not exist."""
+    mock_s3_client.get_object.side_effect = _client_error("NoSuchKey")
+    s3_storage.get("missing.txt")
+
+    assert compare("eq", [r for r in caplog.records if r.levelno >= logging.WARNING], [])
+
+
+def test_download_valid_writes_file(
+    s3_storage: S3Storage, mock_s3_client: NonCallableMagicMock, tmp_path: Path
+) -> None:
+    """download writes object content to a local file."""
+    mock_s3_client.download_fileobj.side_effect = lambda _b, _k, stream: stream.write(b"payload")
+    local_path = tmp_path / "file.bin"
+    s3_storage.download("file.bin", str(local_path))
+
+    assert compare("eq", local_path.read_bytes(), b"payload")
+
+
+def test_download_valid_extracts_archive_into_directory(
+    s3_storage: S3Storage, mocker: MockerFixture, tmp_path: Path
+) -> None:
+    """download extracts a tar.gz archive when the target is a directory."""
+    mock_extract = mocker.patch("storage.s3_storage.download_and_extract_tar_gz", autospec=True)
+    s3_storage.download("archive.tar.gz", str(tmp_path))
+
+    mock_extract.assert_called_once_with(s3_storage._download_to, "archive.tar.gz", tmp_path)
+
+
+def test_downloadto_valid_streams_object(s3_storage: S3Storage, mock_s3_client: NonCallableMagicMock) -> None:
+    """_download_to streams the prefixed key of the bucket into the stream."""
+    s3_storage.cluster_name = "cluster"
+    stream = BytesIO()
+    s3_storage._download_to("file.bin", stream)
+
+    mock_s3_client.download_fileobj.assert_called_once_with("test-bucket", "cluster/file.bin", stream)
+
+
+def test_downloadto_valid_aborts_without_client(
+    s3_storage_no_client: S3Storage, mock_s3_client: NonCallableMagicMock
+) -> None:
+    """_download_to downloads nothing when the S3 client is unavailable."""
+    s3_storage_no_client._download_to("file.bin", BytesIO())
+    mock_s3_client.download_fileobj.assert_not_called()
+
+
+def test_delete_valid_calls_delete_object(s3_storage: S3Storage, mock_s3_client: NonCallableMagicMock) -> None:
+    """delete removes a single object."""
+    s3_storage.delete("file.txt")
+
+    mock_s3_client.delete_object.assert_called_once_with(Bucket="test-bucket", Key="file.txt")
+
+
+def test_delete_valid_aborts_without_client(
+    s3_storage_no_client: S3Storage, mock_s3_client: NonCallableMagicMock
+) -> None:
+    """delete removes nothing when the S3 client is unavailable."""
+    s3_storage_no_client.delete("file.txt")
+    mock_s3_client.delete_object.assert_not_called()
+
+
+def test_delete_valid_swallows_delete_errors(s3_storage: S3Storage, mock_s3_client: NonCallableMagicMock) -> None:
+    """delete logs and swallows deletion failures."""
+    mock_s3_client.delete_object.side_effect = RuntimeError("boom")
+    s3_storage.delete("file.txt")
+    mock_s3_client.delete_object.assert_called_once()
+
+
+def test_deletefolder_valid_deletes_listed_objects(
+    s3_storage: S3Storage,
+    mock_s3_client: NonCallableMagicMock,
+    mock_s3_paginator: NonCallableMagicMock,
+) -> None:
+    """delete_folder deletes all objects under a prefix."""
+    mock_s3_paginator.paginate.return_value = [
+        {"Contents": [{"Key": "folder/a.txt"}, {"Key": "folder/b.txt"}]},
+    ]
+    s3_storage.delete_folder("folder")
+
+    mock_s3_client.delete_objects.assert_called_once_with(
+        Bucket="test-bucket",
+        Delete={"Objects": [{"Key": "folder/a.txt"}, {"Key": "folder/b.txt"}]},
     )
-    def test_storage_prefix_valid_builds_prefix(
-        self,
-        backend: MagicMock,
-        prefix: str,
-        cluster_name: str | None,
-        expected: str,
-    ) -> None:
-        """Test _storage_prefix normalizes list prefixes."""
-        instance = S3Storage(backend=backend, bucket_name="bucket", cluster_name=cluster_name)
-        assert compare("eq", instance._storage_prefix(prefix), expected)
-
-    def test_get_bucket_name_valid_returns_bucket(self, storage: S3Storage) -> None:
-        """Test get_bucket_name returns the configured bucket."""
-        assert compare("eq", storage.get_bucket_name(), "test-bucket")
-
-    def test_set_bucket_name_valid_updates_bucket(self, storage: S3Storage) -> None:
-        """Test set_bucket_name updates the active bucket."""
-        storage.set_bucket_name("  new-bucket  ")
-        assert compare("eq", storage.bucket_name, "new-bucket")
-
-    def test_set_bucket_name_valid_ignores_blank(self, storage: S3Storage) -> None:
-        """Test set_bucket_name ignores blank values."""
-        storage.set_bucket_name("   ")
-        assert compare("eq", storage.bucket_name, "test-bucket")
-
-    def test_set_valid_uploads_string(
-        self, storage: S3Storage, s3_client: MagicMock
-    ) -> None:
-        """Test set uploads encoded string content."""
-        storage.set("file.txt", "hello")
-
-        s3_client.put_object.assert_called_once_with(
-            Bucket="test-bucket",
-            Key="file.txt",
-            Body=b"hello",
-        )
-
-    def test_set_valid_uploads_bytes(
-        self, storage: S3Storage, s3_client: MagicMock
-    ) -> None:
-        """Test set uploads raw bytes without encoding."""
-        storage.set("file.bin", b"\x00\x01")
-
-        s3_client.put_object.assert_called_once_with(
-            Bucket="test-bucket",
-            Key="file.bin",
-            Body=b"\x00\x01",
-        )
-
-    def test_set_valid_aborts_without_client(self, backend: MagicMock) -> None:
-        """Test set returns early when the S3 client is unavailable."""
-        backend.get_client.return_value = None
-        instance = S3Storage(backend=backend, bucket_name="test-bucket")
-        instance.set("file.txt", "hello")
-
-    def test_get_valid_returns_decoded_content(
-        self, storage: S3Storage, s3_client: MagicMock
-    ) -> None:
-        """Test get returns decoded object content."""
-        s3_client.get_object.return_value = {"Body": BytesIO(b"hello")}
-
-        assert compare("eq", storage.get("file.txt"), "hello")
-
-    def test_get_valid_returns_none_without_client(self, backend: MagicMock) -> None:
-        """Test get returns None when the S3 client is unavailable."""
-        backend.get_client.return_value = None
-        instance = S3Storage(backend=backend, bucket_name="test-bucket")
-
-        assert compare("eq", instance.get("file.txt"), None)
-
-    def test_get_valid_returns_none_on_nosuchkey(
-        self,
-        storage: S3Storage,
-        s3_client: MagicMock,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """Test get returns None, without warning or error, when the object does not exist."""
-        s3_client.get_object.side_effect = ClientError(
-            {"Error": {"Code": "NoSuchKey", "Message": "Not found"}},
-            "GetObject",
-        )
-
-        assert compare("eq", storage.get("missing.txt"), None)
-        assert compare("eq", [r for r in caplog.records if r.levelno >= logging.WARNING], [])
-
-    def test_get_valid_returns_none_on_generic_error(
-        self, storage: S3Storage, s3_client: MagicMock
-    ) -> None:
-        """Test get returns None on unexpected retrieval errors."""
-        s3_client.get_object.side_effect = RuntimeError("boom")
-
-        assert compare("eq", storage.get("file.txt"), None)
-
-    def test_get_valid_returns_none_on_other_client_error(
-        self, storage: S3Storage, s3_client: MagicMock
-    ) -> None:
-        """Test get returns None on non-NoSuchKey client errors."""
-        s3_client.get_object.side_effect = ClientError(
-            {"Error": {"Code": "500", "Message": "Server error"}},
-            "GetObject",
-        )
-
-        assert compare("eq", storage.get("file.txt"), None)
-
-    def test_set_valid_swallows_upload_errors(
-        self, storage: S3Storage, s3_client: MagicMock
-    ) -> None:
-        """Test set logs and swallows upload failures."""
-        s3_client.put_object.side_effect = RuntimeError("boom")
-        storage.set("file.txt", "hello")
-
-    def test_download_valid_aborts_without_client(self, backend: MagicMock) -> None:
-        """Test download returns early when the S3 client is unavailable."""
-        backend.get_client.return_value = None
-        instance = S3Storage(backend=backend, bucket_name="test-bucket")
-
-        with tempfile.TemporaryDirectory() as temp_dir:
-            local_path = str(Path(temp_dir) / "file.bin")
-            instance.download("file.bin", local_path)
-
-    def test_delete_valid_aborts_without_client(self, backend: MagicMock) -> None:
-        """Test delete returns early when the S3 client is unavailable."""
-        backend.get_client.return_value = None
-        instance = S3Storage(backend=backend, bucket_name="test-bucket")
-        instance.delete("file.txt")
-
-    def test_delete_valid_swallows_delete_errors(
-        self, storage: S3Storage, s3_client: MagicMock
-    ) -> None:
-        """Test delete logs and swallows deletion failures."""
-        s3_client.delete_object.side_effect = RuntimeError("boom")
-        storage.delete("file.txt")
-
-    def test_delete_folder_valid_aborts_without_client(self, backend: MagicMock) -> None:
-        """Test delete_folder returns early when the S3 client is unavailable."""
-        backend.get_client.return_value = None
-        instance = S3Storage(backend=backend, bucket_name="test-bucket")
-        instance.delete_folder("folder")
-
-    def test_delete_folder_valid_logs_when_prefix_is_empty(
-        self, storage: S3Storage, s3_client: MagicMock
-    ) -> None:
-        """Test delete_folder logs when no objects match the prefix."""
-        paginator = MagicMock()
-        paginator.paginate.return_value = [{"Contents": []}]
-        s3_client.get_paginator.return_value = paginator
-
-        storage.delete_folder("missing")
-
-        s3_client.delete_objects.assert_not_called()
-
-    def test_delete_folder_valid_swallows_errors(
-        self, storage: S3Storage, s3_client: MagicMock
-    ) -> None:
-        """Test delete_folder logs and swallows deletion failures."""
-        s3_client.get_paginator.side_effect = RuntimeError("boom")
-        storage.delete_folder("folder")
-
-    def test_list_valid_aborts_without_client(self, backend: MagicMock) -> None:
-        """Test list returns early when the S3 client is unavailable."""
-        backend.get_client.return_value = None
-        instance = S3Storage(backend=backend, bucket_name="test-bucket")
-
-        assert compare("eq", list(instance.list("folder/")), [])
-
-    def test_list_valid_skips_pages_without_contents(
-        self, storage: S3Storage, s3_client: MagicMock
-    ) -> None:
-        """Test list ignores pages without object contents."""
-        paginator = MagicMock()
-        paginator.paginate.return_value = [{}, {"Contents": [{"Key": "file.txt"}]}]
-        s3_client.get_paginator.return_value = paginator
-
-        assert compare("eq", list(storage.list()), ["file.txt"])
-
-    def test_list_valid_swallows_errors(
-        self, storage: S3Storage, s3_client: MagicMock
-    ) -> None:
-        """Test list logs and swallows listing failures."""
-        s3_client.get_paginator.side_effect = RuntimeError("boom")
-
-        assert compare("eq", list(storage.list("folder/")), [])
-
-    def test_check_authorization_invalid_raises_on_unexpected_error(
-        self, storage: S3Storage, s3_client: MagicMock
-    ) -> None:
-        """Test check_authorization wraps unexpected errors."""
-        s3_client.put_object.side_effect = RuntimeError("boom")
-
-        with pytest.raises(RuntimeError, match="Unexpected error"):
-            storage.check_authorization()
-
-    def test_download_valid_writes_file(
-        self, storage: S3Storage, s3_client: MagicMock
-    ) -> None:
-        """Test download writes object content to a local file."""
-        def write_file(_bucket: str, _key: str, file_obj) -> None:
-            file_obj.write(b"payload")
-
-        s3_client.download_fileobj.side_effect = write_file
-
-        with tempfile.TemporaryDirectory() as temp_dir:
-            local_path = str(Path(temp_dir) / "file.bin")
-            storage.download("file.bin", local_path)
-            assert compare("eq", Path(local_path).read_bytes(), b"payload")
-
-    def test_delete_valid_calls_delete_object(
-        self, storage: S3Storage, s3_client: MagicMock
-    ) -> None:
-        """Test delete removes a single object."""
-        storage.delete("file.txt")
-
-        s3_client.delete_object.assert_called_once_with(
-            Bucket="test-bucket",
-            Key="file.txt",
-        )
-
-    def test_delete_folder_valid_deletes_objects_in_chunks(
-        self, storage: S3Storage, s3_client: MagicMock
-    ) -> None:
-        """Test delete_folder deletes all objects under a prefix."""
-        paginator = MagicMock()
-        paginator.paginate.return_value = [
-            {"Contents": [{"Key": "folder/a.txt"}, {"Key": "folder/b.txt"}]},
-        ]
-        s3_client.get_paginator.return_value = paginator
-
-        storage.delete_folder("folder")
-
-        s3_client.delete_objects.assert_called_once_with(
-            Bucket="test-bucket",
-            Delete={"Objects": [{"Key": "folder/a.txt"}, {"Key": "folder/b.txt"}]},
-        )
-
-    def test_delete_folder_valid_skips_empty_pages(
-        self, storage: S3Storage, s3_client: MagicMock
-    ) -> None:
-        """Test delete_folder ignores pages without contents."""
-        paginator = MagicMock()
-        paginator.paginate.return_value = [{}, {"Contents": [{"Key": "folder/a.txt"}]}]
-        s3_client.get_paginator.return_value = paginator
-
-        storage.delete_folder("folder")
-
-        s3_client.delete_objects.assert_called_once()
-
-    def test_list_valid_strips_cluster_prefix(
-        self, backend: MagicMock, s3_client: MagicMock
-    ) -> None:
-        """Test list yields keys without the cluster prefix."""
-        instance = S3Storage(backend=backend, bucket_name="bucket", cluster_name="cluster")
-        paginator = MagicMock()
-        paginator.paginate.return_value = [
-            {"Contents": [{"Key": "cluster/folder/file.txt"}]},
-        ]
-        s3_client.get_paginator.return_value = paginator
-
-        assert compare("eq", list(instance.list("folder/")), ["folder/file.txt"])
-
-    def test_list_files_in_folder_valid_delegates_to_list(
-        self, storage: S3Storage, s3_client: MagicMock
-    ) -> None:
-        """Test list_files_in_folder reuses list."""
-        paginator = MagicMock()
-        paginator.paginate.return_value = [
-            {"Contents": [{"Key": "folder/file.txt"}]},
-        ]
-        s3_client.get_paginator.return_value = paginator
-
-        assert compare("eq", list(storage.list_files_in_folder("folder/")), ["folder/file.txt"])
-
-    def test_list_folders_valid_yields_direct_children_under_cluster(
-        self, backend: MagicMock, s3_client: MagicMock
-    ) -> None:
-        """Test list_folders yields folder names below the cluster-scoped path, across pages."""
-        instance = S3Storage(backend=backend, bucket_name="bucket", cluster_name="cluster")
-        paginator = MagicMock()
-        paginator.paginate.return_value = [
-            {"CommonPrefixes": [{"Prefix": "cluster/env/uuid-1/"}]},
-            {"Contents": [{"Key": "cluster/env/file.txt"}]},
-            {"CommonPrefixes": [{"Prefix": "cluster/env/uuid-2/"}]},
-        ]
-        s3_client.get_paginator.return_value = paginator
-
-        assert compare("eq", list(instance.list_folders("env/")), ["uuid-1", "uuid-2"])
-        paginator.paginate.assert_called_once_with(
-            Bucket="bucket", Prefix="cluster/env/", Delimiter="/"
-        )
-
-    def test_restore_soft_deleted_blob_invalid_raises_not_implemented(
-        self, storage: S3Storage
-    ) -> None:
-        """Test restore_soft_deleted_blob is unsupported on S3."""
-        with pytest.raises(NotImplementedError):
-            storage.restore_soft_deleted_blob("key")
-
-    def test_check_authorization_valid_succeeds(
-        self, storage: S3Storage, s3_client: MagicMock
-    ) -> None:
-        """Test check_authorization validates bucket access."""
-        storage.check_authorization()
-
-        s3_client.put_object.assert_called_once()
-        s3_client.delete_object.assert_called_once()
-
-    def test_check_authorization_invalid_raises_when_no_client(
-        self, backend: MagicMock
-    ) -> None:
-        """Test check_authorization fails when the client is unavailable."""
-        backend.get_client.return_value = None
-        instance = S3Storage(backend=backend, bucket_name="test-bucket")
-
-        with pytest.raises(RuntimeError, match="Authentication failed"):
-            instance.check_authorization()
-
-    def test_check_authorization_invalid_raises_on_no_credentials(
-        self, storage: S3Storage, s3_client: MagicMock
-    ) -> None:
-        """Test check_authorization maps missing credentials to RuntimeError."""
-        s3_client.put_object.side_effect = NoCredentialsError()
-
-        with pytest.raises(RuntimeError, match="AWS credentials"):
-            storage.check_authorization()
-
-    @pytest.mark.parametrize(
-        "error_code",
-        ["403", "AccessDenied"],
-    )
-    def test_check_authorization_invalid_raises_on_access_denied(
-        self,
-        storage: S3Storage,
-        s3_client: MagicMock,
-        error_code: str,
-    ) -> None:
-        """Test check_authorization maps access denied errors to RuntimeError."""
-        s3_client.put_object.side_effect = ClientError(
-            {"Error": {"Code": error_code, "Message": "Denied"}},
-            "PutObject",
-        )
-
-        with pytest.raises(RuntimeError, match="permissions"):
-            storage.check_authorization()
-
-    def test_check_authorization_invalid_raises_on_unexpected_client_error(
-        self, storage: S3Storage, s3_client: MagicMock
-    ) -> None:
-        """Test check_authorization wraps unexpected client errors."""
-        s3_client.put_object.side_effect = ClientError(
-            {"Error": {"Code": "500", "Message": "Server error"}},
-            "PutObject",
-        )
-
-        with pytest.raises(RuntimeError, match="Unexpected error"):
-            storage.check_authorization()
+
+
+def test_deletefolder_valid_chunks_by_thousand(
+    s3_storage: S3Storage,
+    mock_s3_client: NonCallableMagicMock,
+    mock_s3_paginator: NonCallableMagicMock,
+) -> None:
+    """delete_folder deletes at most 1000 objects per request."""
+    mock_s3_paginator.paginate.return_value = [
+        {"Contents": [{"Key": f"folder/{i}"} for i in range(1500)]},
+    ]
+    s3_storage.delete_folder("folder")
+
+    assert compare("eq", mock_s3_client.delete_objects.call_count, 2)
+
+
+@pytest.mark.parametrize(
+    "pages",
+    [[{"Contents": []}], [{}], []],
+    ids=["empty_contents", "no_contents_key", "no_pages"],
+)
+def test_deletefolder_valid_skips_when_nothing_listed(
+    s3_storage: S3Storage,
+    mock_s3_client: NonCallableMagicMock,
+    mock_s3_paginator: NonCallableMagicMock,
+    pages: list[dict],
+) -> None:
+    """delete_folder deletes nothing when no object matches the prefix."""
+    mock_s3_paginator.paginate.return_value = pages
+    s3_storage.delete_folder("missing")
+
+    mock_s3_client.delete_objects.assert_not_called()
+
+
+def test_deletefolder_valid_skips_empty_pages(
+    s3_storage: S3Storage,
+    mock_s3_client: NonCallableMagicMock,
+    mock_s3_paginator: NonCallableMagicMock,
+) -> None:
+    """delete_folder ignores pages without contents but deletes the others."""
+    mock_s3_paginator.paginate.return_value = [{}, {"Contents": [{"Key": "folder/a.txt"}]}]
+    s3_storage.delete_folder("folder")
+
+    mock_s3_client.delete_objects.assert_called_once()
+
+
+def test_deletefolder_valid_aborts_without_client(
+    s3_storage_no_client: S3Storage, mock_s3_client: NonCallableMagicMock
+) -> None:
+    """delete_folder lists nothing when the S3 client is unavailable."""
+    s3_storage_no_client.delete_folder("folder")
+    mock_s3_client.get_paginator.assert_not_called()
+
+
+def test_deletefolder_valid_swallows_errors(s3_storage: S3Storage, mock_s3_client: NonCallableMagicMock) -> None:
+    """delete_folder logs and swallows deletion failures."""
+    mock_s3_client.get_paginator.side_effect = RuntimeError("boom")
+    s3_storage.delete_folder("folder")
+    mock_s3_client.delete_objects.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("cluster_name", "pages", "expected"),
+    [
+        (None, [{}, {"Contents": [{"Key": "file.txt"}]}], ["file.txt"]),
+        ("cluster", [{"Contents": [{"Key": "cluster/folder/file.txt"}]}], ["folder/file.txt"]),
+        ("cluster", [{"Contents": [{"Key": "other/file.txt"}]}], ["other/file.txt"]),
+    ],
+    ids=["skips_pages_without_contents", "strips_cluster_prefix", "keeps_foreign_key"],
+)
+def test_list_valid_yields_keys(
+    mock_s3_backend: NonCallableMagicMock,
+    mock_s3_paginator: NonCallableMagicMock,
+    cluster_name: str | None,
+    pages: list[dict],
+    expected: list[str],
+) -> None:
+    """list yields object keys without the cluster prefix."""
+    mock_s3_paginator.paginate.return_value = pages
+    instance = S3Storage(mock_s3_backend, "bucket", cluster_name=cluster_name)
+
+    assert compare("eq", list(instance.list("folder/")), expected)
+
+
+def test_list_valid_swallows_errors(s3_storage: S3Storage, mock_s3_client: NonCallableMagicMock) -> None:
+    """list logs and swallows listing failures."""
+    mock_s3_client.get_paginator.side_effect = RuntimeError("boom")
+
+    assert compare("eq", list(s3_storage.list("folder/")), [])
+
+
+@pytest.mark.parametrize("method", ["list", "list_files_in_folder", "list_folders"])
+def test_listing_valid_empty_without_client(s3_storage_no_client: S3Storage, method: str) -> None:
+    """Listing methods yield nothing when the S3 client is unavailable."""
+    assert compare("eq", list(getattr(s3_storage_no_client, method)("folder/")), [])
+
+
+def test_listfilesinfolder_valid_delegates_to_list(
+    s3_storage: S3Storage, mock_s3_paginator: NonCallableMagicMock
+) -> None:
+    """list_files_in_folder reuses list."""
+    mock_s3_paginator.paginate.return_value = [{"Contents": [{"Key": "folder/file.txt"}]}]
+
+    assert compare("eq", list(s3_storage.list_files_in_folder("folder/")), ["folder/file.txt"])
+
+
+def test_listfolders_valid_yields_direct_children_under_cluster(
+    mock_s3_backend: NonCallableMagicMock, mock_s3_paginator: NonCallableMagicMock
+) -> None:
+    """list_folders yields folder names below the cluster-scoped path, across pages."""
+    mock_s3_paginator.paginate.return_value = [
+        {"CommonPrefixes": [{"Prefix": "cluster/env/uuid-1/"}]},
+        {"Contents": [{"Key": "cluster/env/file.txt"}]},
+        {"CommonPrefixes": [{"Prefix": "cluster/env/uuid-2/"}]},
+    ]
+    instance = S3Storage(mock_s3_backend, "bucket", cluster_name="cluster")
+
+    assert compare("eq", list(instance.list_folders("env/")), ["uuid-1", "uuid-2"])
+
+
+def test_listfolders_valid_queries_delimited_prefix(
+    mock_s3_backend: NonCallableMagicMock, mock_s3_paginator: NonCallableMagicMock
+) -> None:
+    """list_folders paginates with the cluster prefix and a slash delimiter."""
+    mock_s3_paginator.paginate.return_value = []
+    instance = S3Storage(mock_s3_backend, "bucket", cluster_name="cluster")
+    list(instance.list_folders("env/"))
+
+    mock_s3_paginator.paginate.assert_called_once_with(Bucket="bucket", Prefix="cluster/env/", Delimiter="/")
+
+
+def test_listfolders_valid_skips_prefix_equal_to_path(
+    s3_storage: S3Storage, mock_s3_paginator: NonCallableMagicMock
+) -> None:
+    """list_folders ignores a common prefix that equals the queried path."""
+    mock_s3_paginator.paginate.return_value = [{"CommonPrefixes": [{"Prefix": "env/"}]}]
+
+    assert compare("eq", list(s3_storage.list_folders("env")), [])
+
+
+def test_listfolders_valid_swallows_errors(s3_storage: S3Storage, mock_s3_client: NonCallableMagicMock) -> None:
+    """list_folders logs and swallows listing failures."""
+    mock_s3_client.get_paginator.side_effect = RuntimeError("boom")
+
+    assert compare("eq", list(s3_storage.list_folders("env")), [])
+
+
+def test_restoresoftdeletedblob_invalid_raises_not_implemented(s3_storage: S3Storage) -> None:
+    """restore_soft_deleted_blob is unsupported on S3."""
+    with pytest.raises(NotImplementedError):
+        s3_storage.restore_soft_deleted_blob("key")
+
+
+def test_checkauthorization_valid_uploads_probe(
+    s3_storage: S3Storage, mock_s3_client: NonCallableMagicMock, stub_s3_time: NonCallableMagicMock
+) -> None:
+    """check_authorization uploads a probe object to the bucket."""
+    s3_storage.check_authorization()
+
+    mock_s3_client.put_object.assert_called_once_with(Bucket="test-bucket", Key="temp_blob_for_checking", Body=b"Hi")
+
+
+def test_checkauthorization_valid_deletes_probe(
+    s3_storage: S3Storage, mock_s3_client: NonCallableMagicMock, stub_s3_time: NonCallableMagicMock
+) -> None:
+    """check_authorization deletes its probe object."""
+    s3_storage.check_authorization()
+
+    mock_s3_client.delete_object.assert_called_once_with(Bucket="test-bucket", Key="temp_blob_for_checking")
+
+
+def test_checkauthorization_invalid_raises_when_no_client(
+    s3_storage_no_client: S3Storage,
+) -> None:
+    """check_authorization fails when the client is unavailable."""
+    with pytest.raises(RuntimeError, match="Authentication failed"):
+        s3_storage_no_client.check_authorization()
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (NoCredentialsError(), "AWS credentials are correct"),
+        (_client_error("403", "PutObject"), "permissions"),
+        (_client_error("AccessDenied", "PutObject"), "permissions"),
+        (_client_error("500", "PutObject"), "Unexpected error"),
+        (RuntimeError("boom"), "Unexpected error"),
+    ],
+    ids=["no_credentials", "forbidden", "access_denied", "client_error", "generic_error"],
+)
+def test_checkauthorization_invalid_raises_runtime_error(
+    s3_storage: S3Storage,
+    mock_s3_client: NonCallableMagicMock,
+    stub_s3_time: NonCallableMagicMock,
+    error: Exception,
+    message: str,
+) -> None:
+    """check_authorization maps AWS failures to RuntimeError."""
+    mock_s3_client.put_object.side_effect = error
+
+    with pytest.raises(RuntimeError, match=message):
+        s3_storage.check_authorization()

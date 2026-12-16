@@ -3,34 +3,31 @@
 from pathlib import Path
 
 from git.io import write_repository
-from git.models import GitProtocol, GitProvider, GitRepo, RepoType
-from utils.product import Product
+from git.models import GitRepo
 from utils.utils_for_unit_tests import compare
 
 
-class _SettingsStub:
-    """Minimal settings object for repository export."""
+def test_writerepository_valid_writes_exported_content(
+    mock_repo: GitRepo, stub_ensure_file_path, tmp_path: Path
+) -> None:
+    write_repository(mock_repo, tmp_path)
 
-    def to_conf(self) -> str:
-        return "key=value"
-
-    def to_json(self) -> str:
-        return "{}"
+    assert compare("eq", (tmp_path / "conf" / "a.txt").read_text(encoding="utf-8"), "content")
 
 
-def test_writerepository_valid_writes_exported_files(tmp_path: Path) -> None:
-    repo = GitRepo(
-        name="jira",
-        protocol=GitProtocol.HTTPS,
-        provider=GitProvider.GITHUB,
-        type=RepoType.SITE,
-        product=Product.from_dict({"name": "jira", "version": "1.0.0"}),
-        settings=_SettingsStub(),
-    )
+def test_writerepository_valid_resolves_root_before_ensuring_path(
+    mock_repo: GitRepo, stub_ensure_file_path, tmp_path: Path
+) -> None:
+    write_repository(mock_repo, str(tmp_path))
 
-    write_repository(repo, tmp_path)
+    stub_ensure_file_path.assert_called_once_with(tmp_path.resolve() / "conf/a.txt")
 
-    assert compare("eq", (tmp_path / "description.xml").exists(), True)
-    assert compare("eq", (tmp_path / "pyproject.toml").exists(), True)
-    assert compare("eq", (tmp_path / "conf" / "kbot.conf").exists(), True)
-    assert compare("eq", (tmp_path / "conf" / "kbot.json").exists(), True)
+
+def test_writerepository_valid_empty_export_writes_nothing(
+    mock_repo: GitRepo, stub_ensure_file_path
+) -> None:
+    mock_repo.export.return_value = {}
+
+    write_repository(mock_repo, "unused")
+
+    stub_ensure_file_path.assert_not_called()

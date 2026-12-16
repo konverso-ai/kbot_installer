@@ -1,203 +1,130 @@
 """Tests for service.nexus_files module."""
 
-from unittest.mock import MagicMock
-
-from service.nexus_file import NexusFile
+import pytest
 from service.nexus_files import NexusFiles
 from utils.utils_for_unit_tests import compare
 
 
-def _make_file(**overrides) -> NexusFile:
-    return NexusFile.from_json(overrides, service=MagicMock())
+def _paths(files: NexusFiles) -> list[str]:
+    return [item.path for item in files]
 
 
-class TestNexusFiles:
-    """Test cases for NexusFiles class."""
+def test_fromjson_valid_builds_files(mock_service) -> None:
+    """It builds one NexusFile per item."""
+    files = NexusFiles.from_json({"items": [{"path": "/a"}, {"path": "/b"}]}, service=mock_service)
 
-    def test_fromjson_valid_builds_files_and_token(self) -> None:
-        """Test from_json builds NexusFile items and keeps the continuation token."""
-        service = MagicMock()
-        data = {
-            "items": [{"path": "/repo/a.txt"}, {"path": "/repo/b.txt"}],
-            "continuationToken": "tok-1",
-        }
+    assert compare("eq", _paths(files), ["/a", "/b"])
 
-        files = NexusFiles.from_json(data, service=service)
 
-        assert compare("eq", len(files), 2)
-        assert compare("eq", files.continuation_token, "tok-1")
-        assert compare("eq", files._service, service)
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        pytest.param({"continuationToken": "tok-1"}, "tok-1", id="token"),
+        pytest.param({}, None, id="no-token"),
+    ],
+)
+def test_fromjson_valid_keeps_continuation_token(mock_service, data, expected) -> None:
+    """It keeps the continuation token of the payload."""
+    files = NexusFiles.from_json(data, service=mock_service)
 
-    def test_fromjson_valid_handles_missing_items(self) -> None:
-        """Test from_json defaults to an empty file list when items are absent."""
-        files = NexusFiles.from_json({}, service=MagicMock())
+    assert compare("eq", files.continuation_token, expected)
 
-        assert compare("eq", len(files), 0)
-        assert compare("eq", files.continuation_token, None)
 
-    def test_empty_valid_returns_instance_bound_to_service(self) -> None:
-        """Test empty returns a NexusFiles instance with no files, bound to a service."""
-        service = MagicMock()
+def test_fromjson_valid_handles_missing_items(mock_service) -> None:
+    """It builds an empty collection when items are absent."""
+    files = NexusFiles.from_json({}, service=mock_service)
 
-        files = NexusFiles.empty(service=service)
+    assert compare("eq", len(files), 0)
 
-        assert compare("eq", len(files), 0)
-        assert compare("eq", files._service, service)
 
-    def test_extendfromjson_valid_appends_files_and_updates_token(self) -> None:
-        """Test extend_from_json appends files and replaces the continuation token."""
-        service = MagicMock()
-        files = NexusFiles.empty(service=service)
+def test_fromjson_valid_binds_service(mock_service) -> None:
+    """It binds the service to the collection."""
+    files = NexusFiles.from_json({}, service=mock_service)
 
-        files.extend_from_json({"items": [{"path": "/repo/a.txt"}], "continuationToken": "tok-1"})
-        files.extend_from_json({"items": [{"path": "/repo/b.txt"}], "continuationToken": None})
+    assert compare("is", files._service, mock_service)  # noqa: SLF001
 
-        assert compare("eq", len(files), 2)
-        assert compare("eq", files.continuation_token, None)
 
-    def test_filter_valid_by_folder_name(self) -> None:
-        """Test filter narrows files by exact folder name."""
-        files = NexusFiles(
-            files=[
-                _make_file(path="/folder_a/one.txt"),
-                _make_file(path="/folder_b/two.txt"),
-            ]
-        )
+def test_empty_valid_returns_no_files(mock_service) -> None:
+    """It returns a collection without files."""
+    assert compare("eq", len(NexusFiles.empty(service=mock_service)), 0)
 
-        filtered = files.filter(folder_name="folder_a")
 
-        assert compare("eq", [f.path for f in filtered], ["/folder_a/one.txt"])
+def test_empty_valid_binds_service(mock_service) -> None:
+    """It binds the service to the empty collection."""
+    files = NexusFiles.empty(service=mock_service)
 
-    def test_filter_valid_by_folder_starts_with(self) -> None:
-        """Test filter narrows files by a folder name prefix."""
-        files = NexusFiles(
-            files=[
-                _make_file(path="/releases/app/one.txt"),
-                _make_file(path="/other/two.txt"),
-            ]
-        )
+    assert compare("is", files._service, mock_service)  # noqa: SLF001
 
-        filtered = files.filter(folder_starts_with="releases")
 
-        assert compare("eq", [f.path for f in filtered], ["/releases/app/one.txt"])
+def test_extendfromjson_valid_appends_files(mock_service) -> None:
+    """It appends the files of the page."""
+    files = NexusFiles.empty(service=mock_service)
 
-    def test_filter_valid_by_name(self) -> None:
-        """Test filter narrows files by exact file name."""
-        files = NexusFiles(
-            files=[
-                _make_file(path="/folder/one.txt"),
-                _make_file(path="/folder/two.txt"),
-            ]
-        )
+    files.extend_from_json({"items": [{"path": "/a"}], "continuationToken": "t"})
 
-        filtered = files.filter(name="two.txt")
+    assert compare("eq", _paths(files), ["/a"])
 
-        assert compare("eq", [f.path for f in filtered], ["/folder/two.txt"])
 
-    def test_filter_valid_by_ends_with(self) -> None:
-        """Test filter narrows files by file name suffix."""
-        files = NexusFiles(
-            files=[
-                _make_file(path="/folder/one.tar.gz"),
-                _make_file(path="/folder/two.txt"),
-            ]
-        )
+@pytest.mark.parametrize(
+    ("page", "expected"),
+    [
+        pytest.param({"continuationToken": "t2"}, "t2", id="token"),
+        pytest.param({}, None, id="no-token"),
+    ],
+)
+def test_extendfromjson_valid_replaces_continuation_token(mock_service, page, expected) -> None:
+    """It replaces the continuation token with the page's one."""
+    files = NexusFiles.empty(service=mock_service)
 
-        filtered = files.filter(ends_with=".tar.gz")
+    files.extend_from_json(page)
 
-        assert compare("eq", [f.path for f in filtered], ["/folder/one.tar.gz"])
+    assert compare("eq", files.continuation_token, expected)
 
-    def test_filter_valid_by_not_ends_with(self) -> None:
-        """Test filter excludes files matching a file name suffix."""
-        files = NexusFiles(
-            files=[
-                _make_file(path="/folder/one.tar.gz"),
-                _make_file(path="/folder/two.txt"),
-            ]
-        )
 
-        filtered = files.filter(not_ends_with=".tar.gz")
+def test_extendfromjson_invalid_without_service_raises() -> None:
+    """It raises RuntimeError when the collection has no bound service."""
+    with pytest.raises(RuntimeError):
+        NexusFiles().extend_from_json({})
 
-        assert compare("eq", [f.path for f in filtered], ["/folder/two.txt"])
 
-    def test_filter_valid_by_contains(self) -> None:
-        """Test filter narrows files whose path contains a substring."""
-        files = NexusFiles(
-            files=[
-                _make_file(path="/folder/release-1.0.tar.gz"),
-                _make_file(path="/folder/other.tar.gz"),
-            ]
-        )
+@pytest.mark.parametrize(
+    ("kwargs", "expected"),
+    [
+        pytest.param({}, ["/a/b/x.txt", "/a/b/y.zip", "/a/c/z.txt", "w.txt"], id="no-filter"),
+        pytest.param({"folder_name": "a/b"}, ["/a/b/x.txt", "/a/b/y.zip"], id="folder-name"),
+        pytest.param({"folder_starts_with": "a/"}, ["/a/b/x.txt", "/a/b/y.zip", "/a/c/z.txt"], id="folder-prefix"),
+        pytest.param({"name": "z.txt"}, ["/a/c/z.txt"], id="name"),
+        pytest.param({"ends_with": ".txt"}, ["/a/b/x.txt", "/a/c/z.txt", "w.txt"], id="ends-with"),
+        pytest.param({"not_ends_with": ".txt"}, ["/a/b/y.zip"], id="not-ends-with"),
+        pytest.param({"contains": "/c/"}, ["/a/c/z.txt"], id="contains"),
+        pytest.param({"folder_name": "a/b", "ends_with": ".zip"}, ["/a/b/y.zip"], id="combined"),
+    ],
+)
+def test_filter_valid_selects_matching_files(stub_files, kwargs, expected) -> None:
+    """It keeps only the files matching every given criterion."""
+    assert compare("eq", _paths(stub_files.filter(**kwargs)), expected)
 
-        filtered = files.filter(contains="release")
 
-        assert compare("eq", [f.path for f in filtered], ["/folder/release-1.0.tar.gz"])
+def test_filter_valid_keeps_bound_service(stub_files, mock_service) -> None:
+    """It binds the filtered collection to the same service."""
+    assert compare("is", stub_files.filter(name="x.txt")._service, mock_service)  # noqa: SLF001
 
-    def test_filter_valid_combines_criteria(self) -> None:
-        """Test filter applies multiple criteria together."""
-        files = NexusFiles(
-            files=[
-                _make_file(path="/releases/app/one.tar.gz"),
-                _make_file(path="/releases/app/one.txt"),
-                _make_file(path="/other/two.tar.gz"),
-            ]
-        )
 
-        filtered = files.filter(folder_starts_with="releases", ends_with=".tar.gz")
+def test_latest_valid_returns_most_recently_modified(stub_files) -> None:
+    """It returns the file with the greatest lastModified."""
+    assert compare("eq", stub_files.latest().path, "/a/b/y.zip")
 
-        assert compare("eq", [f.path for f in filtered], ["/releases/app/one.tar.gz"])
 
-    def test_filter_valid_preserves_service_reference(self) -> None:
-        """Test filter propagates the bound service to the resulting collection."""
-        service = MagicMock()
-        files = NexusFiles.empty(service=service)
+def test_latest_valid_empty_returns_none(mock_service) -> None:
+    """It returns None when the collection is empty."""
+    assert compare("is", NexusFiles.empty(service=mock_service).latest(), None)
 
-        filtered = files.filter(name="missing.txt")
 
-        assert compare("eq", filtered._service, service)
+def test_iter_valid_yields_files_in_order(stub_files) -> None:
+    """It iterates over the files in insertion order."""
+    assert compare("eq", [item.path for item in iter(stub_files)], ["/a/b/x.txt", "/a/b/y.zip", "/a/c/z.txt", "w.txt"])
 
-    def test_filter_valid_returns_empty_when_no_match(self) -> None:
-        """Test filter returns an empty collection when nothing matches."""
-        files = NexusFiles(files=[_make_file(path="/folder/one.txt")])
 
-        filtered = files.filter(name="missing.txt")
-
-        assert compare("eq", len(filtered), 0)
-
-    def test_latest_valid_returns_none_when_empty(self) -> None:
-        """Test latest returns None for an empty collection."""
-        files = NexusFiles.empty(service=MagicMock())
-
-        assert compare("eq", files.latest(), None)
-
-    def test_latest_valid_returns_most_recently_modified(self) -> None:
-        """Test latest returns the file with the most recent last_modified value."""
-        oldest = _make_file(path="/folder/old.txt", lastModified="2024-01-01T00:00:00Z")
-        newest = _make_file(path="/folder/new.txt", lastModified="2024-06-01T00:00:00Z")
-        files = NexusFiles(files=[oldest, newest])
-
-        assert compare("eq", files.latest(), newest)
-
-    def test_latest_valid_treats_missing_last_modified_as_oldest(self) -> None:
-        """Test latest ranks files without last_modified below dated files."""
-        undated = _make_file(path="/folder/undated.txt")
-        dated = _make_file(path="/folder/dated.txt", lastModified="2024-01-01T00:00:00Z")
-        files = NexusFiles(files=[undated, dated])
-
-        assert compare("eq", files.latest(), dated)
-
-    def test_iter_valid_yields_files(self) -> None:
-        """Test __iter__ yields the underlying files in order."""
-        first = _make_file(path="/folder/a.txt")
-        second = _make_file(path="/folder/b.txt")
-        files = NexusFiles(files=[first, second])
-
-        assert compare("eq", list(files), [first, second])
-
-    def test_len_valid_returns_file_count(self) -> None:
-        """Test __len__ returns the number of files in the collection."""
-        files = NexusFiles(
-            files=[_make_file(path="/folder/a.txt"), _make_file(path="/folder/b.txt")]
-        )
-
-        assert compare("eq", len(files), 2)
+def test_len_valid_counts_files(stub_files) -> None:
+    """It returns the number of files."""
+    assert compare("eq", len(stub_files), 4)

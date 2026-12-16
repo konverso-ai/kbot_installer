@@ -1,321 +1,199 @@
-"""Tests for InteractivePrompter base class."""
+"""Tests for interactivity.base."""
 
-from unittest.mock import Mock, patch
+import pytest
 
 from interactivity.base import InteractivePrompter
+from utils.utils_for_unit_tests import compare
 
 
-class TestInteractivePrompterInitialization:
-    """Test cases for InteractivePrompter initialization."""
-
-    def test_init_defaults(self) -> None:
-        """Test initialization with default values."""
-        prompter = InteractivePrompter()
-        assert prompter.use_defaults is False
-        assert prompter.silent is False
-
-    def test_init_use_defaults(self) -> None:
-        """Test initialization with use_defaults=True."""
-        prompter = InteractivePrompter(use_defaults=True)
-        assert prompter.use_defaults is True
-        assert prompter.silent is False
-
-    def test_init_silent(self) -> None:
-        """Test initialization with silent=True."""
-        prompter = InteractivePrompter(silent=True)
-        assert prompter.use_defaults is False
-        assert prompter.silent is True
-
-    def test_init_both(self) -> None:
-        """Test initialization with both use_defaults and silent."""
-        prompter = InteractivePrompter(use_defaults=True, silent=True)
-        assert prompter.use_defaults is True
-        assert prompter.silent is True
+@pytest.mark.parametrize(
+    ("kwargs", "expected"),
+    [
+        pytest.param({}, (False, False), id="defaults"),
+        pytest.param({"use_defaults": True}, (True, False), id="use-defaults"),
+        pytest.param({"silent": True}, (False, True), id="silent"),
+        pytest.param({"use_defaults": True, "silent": True}, (True, True), id="both"),
+    ],
+)
+def test_init_valid_stores_flags(kwargs, expected) -> None:
+    prompter = InteractivePrompter(**kwargs)
+    assert compare("eq", (prompter.use_defaults, prompter.silent), expected)
 
 
-class TestInteractivePrompterAskYN:
-    """Test cases for ask_yn method."""
-
-    @patch("builtins.input", return_value="y")
-    def test_ask_yn_yes(self, mock_input: Mock) -> None:
-        """Test ask_yn with 'y' input."""
-        prompter = InteractivePrompter()
-        result = prompter.ask_yn("Do you want to continue?")
-        assert result is True
-        mock_input.assert_called_once()
-
-    @patch("builtins.input", return_value="yes")
-    def test_ask_yn_yes_full(self, mock_input: Mock) -> None:
-        """Test ask_yn with 'yes' input."""
-        prompter = InteractivePrompter()
-        result = prompter.ask_yn("Do you want to continue?")
-        assert result is True
-
-    @patch("builtins.input", return_value="n")
-    def test_ask_yn_no(self, mock_input: Mock) -> None:
-        """Test ask_yn with 'n' input."""
-        prompter = InteractivePrompter()
-        result = prompter.ask_yn("Do you want to continue?")
-        assert result is False
-
-    @patch("builtins.input", return_value="no")
-    def test_ask_yn_no_full(self, mock_input: Mock) -> None:
-        """Test ask_yn with 'no' input."""
-        prompter = InteractivePrompter()
-        result = prompter.ask_yn("Do you want to continue?")
-        assert result is False
-
-    @patch("builtins.input", return_value="")
-    @patch("builtins.print")
-    def test_ask_yn_default_empty(self, mock_print: Mock, mock_input: Mock) -> None:
-        """Test ask_yn with empty input uses default."""
-        prompter = InteractivePrompter()
-        result = prompter.ask_yn("Continue?", default="y")
-        assert result is True
-
-    @patch("builtins.input", return_value="")
-    @patch("builtins.print")
-    def test_ask_yn_default_n(self, mock_print: Mock, mock_input: Mock) -> None:
-        """Test ask_yn with empty input and default 'n'."""
-        prompter = InteractivePrompter()
-        result = prompter.ask_yn("Continue?", default="n")
-        assert result is False
-
-    @patch("builtins.input", side_effect=["maybe", "y"])
-    @patch("builtins.print")
-    def test_ask_yn_invalid_then_valid(
-        self, mock_print: Mock, mock_input: Mock
-    ) -> None:
-        """Test ask_yn with invalid input then valid."""
-        prompter = InteractivePrompter()
-        result = prompter.ask_yn("Continue?")
-        assert result is True
-        assert mock_input.call_count == 2
-        mock_print.assert_called_once_with('Answer either "y" or "n".')
-
-    def test_ask_yn_use_defaults(self) -> None:
-        """Test ask_yn with use_defaults=True."""
-        prompter = InteractivePrompter(use_defaults=True)
-        result = prompter.ask_yn("Continue?")
-        assert result is True
+@pytest.mark.parametrize(
+    ("answers", "default", "expected"),
+    [
+        pytest.param(["y"], "y", True, id="y"),
+        pytest.param([" YES "], "y", True, id="yes-stripped-lowercased"),
+        pytest.param(["n"], "y", False, id="n"),
+        pytest.param(["No"], "y", False, id="no"),
+        pytest.param([""], "y", True, id="empty-default-y"),
+        pytest.param([""], "n", False, id="empty-default-n"),
+        pytest.param(["maybe", "n"], "y", False, id="retry-after-bad-answer"),
+    ],
+)
+def test_askyn_valid_returns_answer(mock_input, mock_print, answers, default, expected) -> None:
+    mock_input.side_effect = answers
+    assert compare("eq", InteractivePrompter().ask_yn("Q?", default), expected)
 
 
-class TestInteractivePrompterAskPort:
-    """Test cases for ask_port method."""
-
-    @patch("builtins.input", return_value="8080")
-    def test_ask_port_valid(self, mock_input: Mock) -> None:
-        """Test ask_port with valid port number."""
-        prompter = InteractivePrompter()
-        result = prompter.ask_port("Enter port:", "8080", "http")
-        assert result == "8080"
-
-    @patch("builtins.input", return_value="")
-    def test_ask_port_default(self, mock_input: Mock) -> None:
-        """Test ask_port with empty input uses default."""
-        prompter = InteractivePrompter()
-        result = prompter.ask_port("Enter port:", "8080", "http")
-        assert result == "8080"
-
-    @patch("builtins.input", side_effect=["500", "8080"])
-    @patch("builtins.print")
-    def test_ask_port_too_low(self, mock_print: Mock, mock_input: Mock) -> None:
-        """Test ask_port with port below 1024."""
-        prompter = InteractivePrompter()
-        result = prompter.ask_port("Enter port:", "8080", "http")
-        assert result == "8080"
-        assert mock_input.call_count == 2
-
-    @patch("builtins.input", side_effect=["70000", "8080"])
-    @patch("builtins.print")
-    def test_ask_port_too_high(self, mock_print: Mock, mock_input: Mock) -> None:
-        """Test ask_port with port above 65535."""
-        prompter = InteractivePrompter()
-        result = prompter.ask_port("Enter port:", "8080", "http")
-        assert result == "8080"
-        assert mock_input.call_count == 2
-
-    @patch("builtins.input", side_effect=["abc", "8080"])
-    @patch("builtins.print")
-    def test_ask_port_non_numeric(self, mock_print: Mock, mock_input: Mock) -> None:
-        """Test ask_port with non-numeric input."""
-        prompter = InteractivePrompter()
-        result = prompter.ask_port("Enter port:", "8080", "http")
-        assert result == "8080"
-        assert mock_input.call_count == 2
-
-    @patch("builtins.input", side_effect=["8080", "8443"])
-    @patch("builtins.print")
-    def test_ask_port_http_https_conflict(
-        self, mock_print: Mock, mock_input: Mock
-    ) -> None:
-        """Test ask_port with HTTP port conflicting with HTTPS."""
-        prompter = InteractivePrompter()
-        result = prompter.ask_port(
-            "Enter HTTP port:", "8080", "http", https_port="8080"
-        )
-        assert result == "8443"
-        assert mock_input.call_count == 2
-
-    @patch("builtins.input", side_effect=["8443", "8080"])
-    @patch("builtins.print")
-    def test_ask_port_https_http_conflict(
-        self, mock_print: Mock, mock_input: Mock
-    ) -> None:
-        """Test ask_port with HTTPS port conflicting with HTTP."""
-        prompter = InteractivePrompter()
-        result = prompter.ask_port(
-            "Enter HTTPS port:", "8443", "https", http_port="8443"
-        )
-        assert result == "8080"
-        assert mock_input.call_count == 2
-
-    @patch("builtins.input", return_value="8080")
-    def test_ask_port_no_limit(self, mock_input: Mock) -> None:
-        """Test ask_port with limit=False allows any port."""
-        prompter = InteractivePrompter()
-        result = prompter.ask_port("Enter port:", "500", "http", limit=False)
-        assert result == "8080"
+def test_askyn_valid_asks_the_question(mock_input) -> None:
+    mock_input.return_value = "y"
+    InteractivePrompter().ask_yn("Continue? ")
+    mock_input.assert_called_once_with("Continue? ")
 
 
-class TestInteractivePrompterAskInput:
-    """Test cases for ask_input method."""
-
-    @patch("builtins.input", return_value="test_value")
-    def test_ask_input_valid(self, mock_input: Mock) -> None:
-        """Test ask_input with valid input."""
-        prompter = InteractivePrompter()
-        result = prompter.ask_input("Enter value:")
-        assert result == "test_value"
-
-    @patch("builtins.input", return_value="")
-    def test_ask_input_empty_with_default(self, mock_input: Mock) -> None:
-        """Test ask_input with empty input and default."""
-        prompter = InteractivePrompter()
-        result = prompter.ask_input("Enter value:", default="default_value")
-        assert result == "default_value"
-
-    @patch("builtins.input", return_value="")
-    def test_ask_input_empty_no_default(self, mock_input: Mock) -> None:
-        """Test ask_input with empty input and no default."""
-        prompter = InteractivePrompter()
-        result = prompter.ask_input("Enter value:")
-        assert result == ""
-
-    @patch("builtins.input", return_value="  test  ")
-    def test_ask_input_strips_whitespace(self, mock_input: Mock) -> None:
-        """Test ask_input strips whitespace."""
-        prompter = InteractivePrompter()
-        result = prompter.ask_input("Enter value:")
-        assert result == "test"
-
-    def test_ask_input_use_defaults(self) -> None:
-        """Test ask_input with use_defaults=True."""
-        prompter = InteractivePrompter(use_defaults=True)
-        result = prompter.ask_input("Enter value:", default="default_value")
-        assert result == "default_value"
+def test_askyn_valid_reports_a_bad_answer(mock_input, mock_print) -> None:
+    mock_input.side_effect = ["maybe", "y"]
+    InteractivePrompter().ask_yn("Q?")
+    mock_print.assert_called_once_with('Answer either "y" or "n".')
 
 
-class TestInteractivePrompterAskPassword:
-    """Test cases for ask_password method."""
+@pytest.mark.parametrize(("default", "expected"), [("y", True), ("yes", True), ("n", False), ("no", False)])
+def test_askyn_valid_use_defaults_returns_default(mock_input, default, expected) -> None:
+    assert compare("eq", InteractivePrompter(use_defaults=True).ask_yn("Q?", default), expected)
 
-    @patch("sys.stdin.isatty", return_value=True)
-    @patch("getpass.getpass", side_effect=["password123", "password123"])
-    def test_ask_password_with_confirmation(
-        self, mock_getpass: Mock, mock_isatty: Mock
-    ) -> None:
-        """Test ask_password with confirmation."""
-        prompter = InteractivePrompter()
-        result = prompter.ask_password("Enter password:", confirm=True)
-        assert result == "password123"
-        assert mock_getpass.call_count == 2
 
-    @patch("sys.stdin.isatty", return_value=True)
-    @patch("getpass.getpass", return_value="password123")
-    def test_ask_password_no_confirmation(
-        self, mock_getpass: Mock, mock_isatty: Mock
-    ) -> None:
-        """Test ask_password without confirmation."""
-        prompter = InteractivePrompter()
-        result = prompter.ask_password("Enter password:", confirm=False)
-        assert result == "password123"
-        mock_getpass.assert_called_once()
+def test_askyn_valid_use_defaults_does_not_prompt(mock_input) -> None:
+    InteractivePrompter(use_defaults=True).ask_yn("Q?")
+    mock_input.assert_not_called()
 
-    @patch("sys.stdin.isatty", return_value=True)
-    @patch(
-        "getpass.getpass",
-        side_effect=["password123", "password456", "password789", "password789"],
-    )
-    @patch("builtins.print")
-    def test_ask_password_mismatch_then_match(
-        self, mock_print: Mock, mock_getpass: Mock, mock_isatty: Mock
-    ) -> None:
-        """Test ask_password with mismatched passwords then match."""
-        prompter = InteractivePrompter()
-        result = prompter.ask_password("Enter password:", confirm=True)
-        assert result == "password789"
-        assert mock_getpass.call_count == 4
 
-    @patch("sys.stdin.isatty", return_value=True)
-    @patch("getpass.getpass", side_effect=["", "password123", "password123"])
-    @patch("builtins.print")
-    def test_ask_password_empty_then_valid(
-        self, mock_print: Mock, mock_getpass: Mock, mock_isatty: Mock
-    ) -> None:
-        """Test ask_password with empty password then valid."""
-        prompter = InteractivePrompter()
-        result = prompter.ask_password("Enter password:", confirm=True)
-        assert result == "password123"
-        assert mock_getpass.call_count == 3
+@pytest.mark.parametrize(
+    ("answers", "kwargs", "expected"),
+    [
+        pytest.param(["8080"], {}, "8080", id="typed"),
+        pytest.param([""], {}, "8000", id="empty-uses-default"),
+        pytest.param(["abc", "8080"], {}, "8080", id="not-a-number"),
+        pytest.param(["80", "8080"], {}, "8080", id="below-1024"),
+        pytest.param(["70000", "8080"], {}, "8080", id="above-65535"),
+        pytest.param(["80"], {"limit": False}, "80", id="below-1024-unlimited"),
+        pytest.param(["70000"], {"limit": False}, "70000", id="above-65535-unlimited"),
+        pytest.param(["8443", "9000"], {"ptype": "http", "https_port": "8443"}, "9000", id="http-equals-https"),
+        pytest.param(["8080", "9000"], {"ptype": "https", "http_port": "8080"}, "9000", id="https-equals-http"),
+        pytest.param(["8443"], {"ptype": "db", "https_port": "8443"}, "8443", id="db-may-equal-https"),
+    ],
+)
+def test_askport_valid_returns_port(mock_input, mock_print, answers, kwargs, expected) -> None:
+    mock_input.side_effect = answers
+    kwargs = {"ptype": "db", **kwargs}
+    assert compare("eq", InteractivePrompter().ask_port("Port", "8000", **kwargs), expected)
 
-    def test_ask_password_with_default(self) -> None:
-        """Test ask_password with default value."""
-        prompter = InteractivePrompter()
-        result = prompter.ask_password("Enter password:", default="default_pass")
-        assert result == "default_pass"
 
-    @patch("sys.stdin.isatty", return_value=False)
-    @patch("builtins.print")
-    @patch("sys.stdin.readline", return_value="password123\n")
-    def test_ask_password_non_tty(
-        self, mock_readline: Mock, mock_print: Mock, mock_isatty: Mock
-    ) -> None:
-        """Test ask_password when stdin is not a TTY."""
-        prompter = InteractivePrompter()
-        result = prompter.ask_password("Enter password:", confirm=False)
-        assert result == "password123"
+@pytest.mark.parametrize(
+    ("answers", "message"),
+    [
+        pytest.param(["abc", "8080"], "Wrong port number", id="not-a-number"),
+        pytest.param(["80", "8080"], "Do not use port number below 1024 as it requires root privileges", id="low"),
+        pytest.param(["70000", "8080"], "Max port number is 65535.", id="high"),
+    ],
+)
+def test_askport_valid_reports_a_bad_port(mock_input, mock_print, answers, message) -> None:
+    mock_input.side_effect = answers
+    InteractivePrompter().ask_port("Port", "8000", "db")
+    mock_print.assert_any_call(message)
 
-    @patch("sys.stdin.isatty", return_value=True)
-    @patch("getpass.getpass", return_value="weak")
-    @patch("builtins.print")
-    def test_ask_password_with_validator_pass(
-        self, mock_print: Mock, mock_getpass: Mock, mock_isatty: Mock
-    ) -> None:
-        """Test ask_password with validator that passes."""
-        prompter = InteractivePrompter()
 
-        def validator(pwd: str) -> bool:
-            return len(pwd) >= 4
+def test_askport_valid_reports_equal_http_and_https_ports(mock_input, mock_print) -> None:
+    mock_input.side_effect = ["8443", "9000"]
+    InteractivePrompter().ask_port("Port", "8000", "http", https_port="8443")
+    mock_print.assert_any_call("HTTP and HTTPS ports could not be the same")
 
-        result = prompter.ask_password(
-            "Enter password:", validator=validator, confirm=False
-        )
-        assert result == "weak"
 
-    @patch("sys.stdin.isatty", return_value=True)
-    @patch("getpass.getpass", side_effect=["weak", "strong123"])
-    @patch("builtins.print")
-    def test_ask_password_with_validator_fail_then_pass(
-        self, mock_print: Mock, mock_getpass: Mock, mock_isatty: Mock
-    ) -> None:
-        """Test ask_password with validator that fails then passes."""
-        prompter = InteractivePrompter()
+def test_askport_valid_shows_the_default(mock_input) -> None:
+    mock_input.return_value = "8080"
+    InteractivePrompter().ask_port("Port", "8000", "db")
+    mock_input.assert_called_once_with("Port [8000]: ")
 
-        def validator(pwd: str) -> bool:
-            return len(pwd) >= 8
 
-        result = prompter.ask_password(
-            "Enter password:", validator=validator, confirm=False
-        )
-        assert result == "strong123"
-        assert mock_print.call_count == 1
+@pytest.mark.parametrize(
+    ("use_defaults", "answer", "default", "expected"),
+    [
+        pytest.param(False, "  typed ", "d", "typed", id="typed-stripped"),
+        pytest.param(False, "", "d", "d", id="empty-uses-default"),
+        pytest.param(False, "", "", "", id="empty-no-default"),
+        pytest.param(True, "typed", "d", "d", id="use-defaults"),
+        pytest.param(True, "typed", "", "typed", id="use-defaults-without-default-prompts"),
+    ],
+)
+def test_askinput_valid_returns_value(mock_input, use_defaults, answer, default, expected) -> None:
+    mock_input.return_value = answer
+    assert compare("eq", InteractivePrompter(use_defaults=use_defaults).ask_input("Q", default), expected)
+
+
+def test_askinput_valid_use_defaults_does_not_prompt(mock_input) -> None:
+    InteractivePrompter(use_defaults=True).ask_input("Q", "d")
+    mock_input.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("answers", "expected"),
+    [
+        pytest.param(["pw", "pw"], "pw", id="confirmed"),
+        pytest.param(["", "pw", "pw"], "pw", id="empty-is-asked-again"),
+        pytest.param(["a", "b", "c", "c"], "c", id="mismatch-is-asked-again"),
+    ],
+)
+def test_askpassword_valid_interactive_returns_password(
+    mock_stdin, mock_getpass, mock_print, answers, expected
+) -> None:
+    mock_stdin.isatty.return_value = True
+    mock_getpass.getpass.side_effect = answers
+    assert compare("eq", InteractivePrompter().ask_password("Enter: "), expected)
+
+
+def test_askpassword_valid_interactive_confirmation_prompt(mock_stdin, mock_getpass) -> None:
+    mock_stdin.isatty.return_value = True
+    mock_getpass.getpass.side_effect = ["pw", "pw"]
+    InteractivePrompter().ask_password("Enter a password: ")
+    mock_getpass.getpass.assert_called_with("Confirm a password: ")
+
+
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        pytest.param(["pw\n", "pw\n"], "pw", id="confirmed"),
+        pytest.param(["\n", "pw\n", "pw\n"], "pw", id="empty-is-asked-again"),
+        pytest.param(["a\n", "b\n", "c\n", "c\n"], "c", id="mismatch-is-asked-again"),
+    ],
+)
+def test_askpassword_valid_piped_returns_password(mock_stdin, mock_print, lines, expected) -> None:
+    mock_stdin.readline.side_effect = lines
+    assert compare("eq", InteractivePrompter().ask_password("Enter: "), expected)
+
+
+def test_askpassword_valid_piped_prints_the_prompts(mock_stdin, mock_print) -> None:
+    mock_stdin.readline.side_effect = ["pw\n", "pw\n"]
+    InteractivePrompter().ask_password("Enter: ")
+    mock_print.assert_any_call("Confirm: ")
+
+
+def test_askpassword_valid_mismatch_is_reported(mock_stdin, mock_print) -> None:
+    mock_stdin.readline.side_effect = ["a\n", "b\n", "c\n", "c\n"]
+    InteractivePrompter().ask_password("Enter: ")
+    mock_print.assert_any_call("Passwords are not the same")
+
+
+def test_askpassword_valid_default_is_returned(mock_stdin, mock_getpass) -> None:
+    assert compare("eq", InteractivePrompter().ask_password("Enter: ", default="dflt"), "dflt")
+
+
+def test_askpassword_valid_default_does_not_prompt(mock_stdin, mock_getpass) -> None:
+    InteractivePrompter().ask_password("Enter: ", default="dflt")
+    mock_stdin.readline.assert_not_called()
+
+
+def test_askpassword_valid_without_confirmation_reads_once(mock_stdin, mock_print) -> None:
+    mock_stdin.readline.side_effect = ["pw\n"]
+    assert compare("eq", InteractivePrompter().ask_password("Enter: ", confirm=False), "pw")
+
+
+def test_askpassword_valid_weak_password_is_asked_again(mock_stdin, mock_print, make_validator) -> None:
+    mock_stdin.readline.side_effect = ["weak\n", "strong\n", "strong\n"]
+    assert compare("eq", InteractivePrompter().ask_password("Enter: ", validator=make_validator(False, True)), "strong")
+
+
+def test_askpassword_valid_weak_password_is_reported(mock_stdin, mock_print, make_validator) -> None:
+    mock_stdin.readline.side_effect = ["weak\n", "strong\n", "strong\n"]
+    InteractivePrompter().ask_password("Enter: ", validator=make_validator(False, True))
+    mock_print.assert_any_call("This password is not strong enough")

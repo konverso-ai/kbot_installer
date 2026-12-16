@@ -4,6 +4,9 @@ from collections.abc import Mapping
 
 from installable.dependency_graph import DependencyGraph
 
+# Indent added under a node according to its own connector (none for a root).
+_CONTINUATION = {"└── ": "    ", "├── ": "│   "}
+
 
 class DependencyTreeRenderer:
     """Renders dependency trees in various formats.
@@ -177,7 +180,7 @@ class DependencyTreeRenderer:
         lines.append(f"{prefix}{connector}{product_name}" + (f" {label}" if label else ""))
 
         # Children hang under this line: continue the parent's branch only while it has later siblings
-        child_prefix = prefix + ("│   " if connector == "├── " else "    " if connector else "")
+        child_prefix = prefix + _CONTINUATION.get(connector, "")
         dependencies = sorted(graph.get_dependencies(product_name))
         for i, dep in enumerate(dependencies):
             is_last = i == len(dependencies) - 1
@@ -223,12 +226,11 @@ class DependencyTreeRenderer:
             return
 
         # Render dependencies
+        child_prefix = prefix + _CONTINUATION.get(connector, "")
         for i, dep in enumerate(dependencies):
-            is_last = i == len(dependencies) - 1
-            new_prefix = prefix + ("    " if is_last else "│   ")
-            new_connector = "└── " if is_last else "├── "
+            new_connector = "└── " if i == len(dependencies) - 1 else "├── "
 
-            self._render_file_node(graph, dep, new_prefix, new_connector, lines)
+            self._render_file_node(graph, dep, child_prefix, new_connector, lines)
 
     def render_circular_dependencies(self, graph: DependencyGraph) -> str:
         """Render circular dependencies if they exist.

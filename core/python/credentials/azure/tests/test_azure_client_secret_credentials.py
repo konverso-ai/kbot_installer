@@ -5,56 +5,42 @@ import pytest
 from credentials.azure.azure_client_secret_credentials import AzureClientSecretCredentials
 from utils.utils_for_unit_tests import compare
 
+FULL = {"AZURE_TENANT_ID": "t", "AZURE_CLIENT_ID": "c", "AZURE_CLIENT_SECRET": "s"}
+
 
 @pytest.mark.parametrize(
-    "env, expected_missing",
+    ("missing", "expected"),
     [
-        (
-            {},
-            ["AZURE_TENANT_ID", "AZURE_CLIENT_ID", "AZURE_CLIENT_SECRET"],
-        ),
-        (
-            {
-                "AZURE_TENANT_ID": "tenant",
-                "AZURE_CLIENT_ID": "client",
-                "AZURE_CLIENT_SECRET": "secret",
-            },
-            [],
-        ),
+        pytest.param("AZURE_TENANT_ID", ["AZURE_TENANT_ID"], id="tenant"),
+        pytest.param("AZURE_CLIENT_ID", ["AZURE_CLIENT_ID"], id="client"),
+        pytest.param("AZURE_CLIENT_SECRET", ["AZURE_CLIENT_SECRET"], id="secret"),
     ],
 )
-def test_missingenvvars_valid_reports_gaps(
-    monkeypatch: pytest.MonkeyPatch,
-    env: dict[str, str],
-    expected_missing: list[str],
-) -> None:
-    for key in (
-        "AZURE_TENANT_ID",
-        "AZURE_CLIENT_ID",
-        "AZURE_CLIENT_SECRET",
-    ):
-        monkeypatch.delenv(key, raising=False)
-    for key, value in env.items():
-        monkeypatch.setenv(key, value)
+def test_missingenvvars_valid_lists_unset_variable(missing: str, expected: list[str]) -> None:
+    """Test missing_env_vars lists the single unset variable."""
+    kwargs = {key: value for key, value in FULL.items() if key != missing}
 
-    creds = AzureClientSecretCredentials()
-    assert compare("eq", creds.missing_env_vars(), expected_missing)
+    assert compare("eq", AzureClientSecretCredentials(**kwargs).missing_env_vars(), expected)
 
 
-def test_clientsecretkwargs_valid_dumps_model(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("AZURE_TENANT_ID", "tenant")
-    monkeypatch.setenv("AZURE_CLIENT_ID", "client")
-    monkeypatch.setenv("AZURE_CLIENT_SECRET", "secret")
-
-    creds = AzureClientSecretCredentials()
+def test_missingenvvars_valid_all_unset() -> None:
+    """Test every variable is listed when none is set."""
     assert compare(
         "eq",
-        creds.client_secret_kwargs(),
-        {
-            "tenant_id": "tenant",
-            "client_id": "client",
-            "client_secret": "secret",
-        },
+        AzureClientSecretCredentials().missing_env_vars(),
+        ["AZURE_TENANT_ID", "AZURE_CLIENT_ID", "AZURE_CLIENT_SECRET"],
+    )
+
+
+def test_missingenvvars_valid_all_set() -> None:
+    """Test nothing is listed when all variables are set."""
+    assert compare("eq", AzureClientSecretCredentials(**FULL).missing_env_vars(), [])
+
+
+def test_clientsecretkwargs_valid_returns_fields() -> None:
+    """Test client_secret_kwargs maps the three fields."""
+    assert compare(
+        "eq",
+        AzureClientSecretCredentials(**FULL).client_secret_kwargs(),
+        {"tenant_id": "t", "client_id": "c", "client_secret": "s"},
     )

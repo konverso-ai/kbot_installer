@@ -1,6 +1,7 @@
 """Tests for installer_support.thirdparty_env."""
 
 import os
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -11,182 +12,191 @@ from installer_support.thirdparty_env import (
     resolve_pg_dir,
     resolve_pg_dir_str,
     resolve_pg_version,
+    resolve_site_packages_dir,
     thirdparty_ld_library_path,
 )
-
-_VERSIONS_ENV = """\
-# A comment line
-PYTHON_VERSION=3.10.15
-PG_VERSION=11.5
-SSL_VERSION=3.6.2
-
-THIRDPARTY_PATH=${THIRDPARTY_HOME}
-
-PYTHON_DIR=${THIRDPARTY_PATH}/Python-${PYTHON_VERSION}
-PG_DIR=${THIRDPARTY_PATH}/postgresql-${PG_VERSION}
-SSL_DIR=${THIRDPARTY_PATH}/openssl-${SSL_VERSION}
-"""
+from utils.utils_for_unit_tests import compare
 
 
-def _write_versions_env(installer_path: Path, content: str = _VERSIONS_ENV) -> Path:
-    thirdparty = installer_path / "3rdparty"
-    thirdparty.mkdir(parents=True, exist_ok=True)
-    versions_env = thirdparty / "versions.env"
-    versions_env.write_text(content, encoding="utf-8")
-    return thirdparty
+@pytest.mark.parametrize(
+    "content, base_vars, expected",
+    [
+        pytest.param(
+            "PYTHON_VERSION=3.10\nPYTHON_DIR=${THIRDPARTY_HOME}/Python-${PYTHON_VERSION}\n",
+            {"THIRDPARTY_HOME": "/opt/tp"},
+            {"PYTHON_VERSION": "3.10", "PYTHON_DIR": "/opt/tp/Python-3.10"},
+            id="braced-references-resolve-against-base-and-previous",
+        ),
+        pytest.param("A=1\nB=$A/x\n", None, {"A": "1", "B": "1/x"}, id="bare-reference"),
+        pytest.param("# only a comment\n\n   \n", None, {}, id="comments-and-blank-lines"),
+        pytest.param("FOO=${MISSING}/bar\n", None, {"FOO": "/bar"}, id="unknown-reference-is-empty"),
+        pytest.param("A=\"quoted value\"\nB='single'\n", None, {"A": "quoted value", "B": "single"}, id="quotes"),
+        pytest.param("not an assignment\nA=1\n", None, {"A": "1"}, id="non-assignment-ignored"),
+    ],
+)
+def test_parseenvfile_valid_returns_assigned_variables(
+    tmp_path: Path, content: str, base_vars: dict[str, str] | None, expected: dict[str, str]
+) -> None:
+    env_file = tmp_path / "versions.env"
+    env_file.write_text(content, encoding="utf-8")
+
+    assert compare("eq", parse_env_file(env_file, base_vars), expected)
 
 
-class TestParseEnvFile:
-    """Tests for parse_env_file."""
+def test_resolvepgdir_valid_resolves_from_versions_env(
+    tmp_path: Path, write_versions_env: Callable[..., Path]
+) -> None:
+    thirdparty = write_versions_env(tmp_path)
 
-    def test_substitutes_base_and_previous_vars(self, tmp_path) -> None:
-        """${VAR} references resolve against base_vars and previously parsed values."""
-        env_file = tmp_path / "versions.env"
-        env_file.write_text(_VERSIONS_ENV, encoding="utf-8")
-
-        result = parse_env_file(env_file, {"THIRDPARTY_HOME": "/opt/tp"})
-
-        assert result["PYTHON_DIR"] == "/opt/tp/Python-3.10.15"
-        assert result["PG_DIR"] == "/opt/tp/postgresql-11.5"
-        assert result["SSL_DIR"] == "/opt/tp/openssl-3.6.2"
-        assert "THIRDPARTY_HOME" not in result
-
-    def test_ignores_comments_and_blank_lines(self, tmp_path) -> None:
-        """Comment and blank lines produce no entries."""
-        env_file = tmp_path / "versions.env"
-        env_file.write_text("# only a comment\n\n   \n", encoding="utf-8")
-
-        assert parse_env_file(env_file) == {}
-
-    def test_unknown_reference_becomes_empty(self, tmp_path) -> None:
-        """A reference to an unknown variable expands to an empty string."""
-        env_file = tmp_path / "versions.env"
-        env_file.write_text("FOO=${MISSING}/bar\n", encoding="utf-8")
-
-        assert parse_env_file(env_file) == {"FOO": "/bar"}
+    assert compare("eq", resolve_pg_dir(tmp_path), thirdparty / "postgresql-11.5")
 
 
-class TestResolvePgDir:
-    """Tests for resolve_pg_dir."""
+@pytest.mark.parametrize("content", [None, "PYTHON_VERSION=3.10.15\n"], ids=["no-file", "no-pg-dir"])
+def test_resolvepgdir_valid_returns_none_when_unresolvable(
+    tmp_path: Path, write_versions_env: Callable[..., Path], content: str | None
+) -> None:
+    write_versions_env(tmp_path, content)
 
-    def test_resolves_from_versions_env(self, tmp_path) -> None:
-        """PG_DIR is resolved relative to the installer's 3rdparty directory."""
-        thirdparty = _write_versions_env(tmp_path)
-
-        assert resolve_pg_dir(tmp_path) == thirdparty / "postgresql-11.5"
-
-    def test_returns_none_when_file_missing(self, tmp_path) -> None:
-        """A missing versions.env yields None."""
-        assert resolve_pg_dir(tmp_path) is None
-
-    def test_returns_none_when_pg_dir_absent(self, tmp_path) -> None:
-        """A versions.env without PG_DIR yields None."""
-        _write_versions_env(tmp_path, "PYTHON_VERSION=3.10.15\n")
-
-        assert resolve_pg_dir(tmp_path) is None
+    assert compare("is", resolve_pg_dir(tmp_path), None)
 
 
-class TestResolvePgVersion:
-    """Tests for resolve_pg_version."""
+def test_resolvepgversion_valid_resolves_from_versions_env(
+    tmp_path: Path, write_versions_env: Callable[..., Path]
+) -> None:
+    write_versions_env(tmp_path)
 
-    def test_resolves_pg_version(self, tmp_path: Path) -> None:
-        _write_versions_env(tmp_path)
-
-        assert resolve_pg_version(tmp_path) == "11.5"
-
-    def test_returns_none_without_versions_env(self, tmp_path: Path) -> None:
-        assert resolve_pg_version(tmp_path) is None
-
-    def test_returns_none_without_pg_version(self, tmp_path: Path) -> None:
-        _write_versions_env(tmp_path, "PYTHON_VERSION=3.12.13\n")
-
-        assert resolve_pg_version(tmp_path) is None
+    assert compare("eq", resolve_pg_version(tmp_path), "11.5")
 
 
-class TestThirdpartyLdLibraryPath:
-    """Tests for thirdparty_ld_library_path."""
+@pytest.mark.parametrize("content", [None, "PYTHON_VERSION=3.12.13\n"], ids=["no-file", "no-pg-version"])
+def test_resolvepgversion_valid_returns_none_when_unresolvable(
+    tmp_path: Path, write_versions_env: Callable[..., Path], content: str | None
+) -> None:
+    write_versions_env(tmp_path, content)
 
-    def test_keeps_only_existing_dirs_in_env_order(self, tmp_path) -> None:
-        """Only existing library dirs are returned, in env.sh order."""
-        thirdparty = _write_versions_env(tmp_path)
-        # Create PG_DIR/lib and SSL_DIR/lib64 only; leave PYTHON_DIR/lib absent.
-        (thirdparty / "postgresql-11.5" / "lib").mkdir(parents=True)
-        (thirdparty / "openssl-3.6.2" / "lib64").mkdir(parents=True)
-
-        result = thirdparty_ld_library_path(tmp_path)
-
-        assert result == ":".join(
-            [
-                str(thirdparty / "postgresql-11.5" / "lib"),
-                str(thirdparty / "openssl-3.6.2" / "lib64"),
-            ]
-        )
-
-    def test_returns_none_when_file_missing(self, tmp_path) -> None:
-        """A missing versions.env yields None."""
-        assert thirdparty_ld_library_path(tmp_path) is None
-
-    def test_returns_none_when_no_dir_exists(self, tmp_path) -> None:
-        """When no resolved library directory exists on disk, returns None."""
-        _write_versions_env(tmp_path)
-
-        assert thirdparty_ld_library_path(tmp_path) is None
+    assert compare("is", resolve_pg_version(tmp_path), None)
 
 
-class TestResolvePgDirStr:
-    """Tests for resolve_pg_dir_str."""
+@pytest.mark.parametrize(
+    "content, python_dir",
+    [
+        pytest.param(
+            "PYTHON_MAJOR_VERSION=3.11\nPYTHON_DIR=${THIRDPARTY_HOME}/Python-3.11.1\n",
+            "Python-3.11.1/lib/python3.11/site-packages",
+            id="explicit-major-version",
+        ),
+        pytest.param(
+            "PYTHON_VERSION=3.10.15\nPYTHON_DIR=${THIRDPARTY_HOME}/Python-3.10.15\n",
+            "Python-3.10.15/lib/python3.10/site-packages",
+            id="major-version-from-full-version",
+        ),
+    ],
+)
+def test_resolvesitepackagesdir_valid_builds_the_site_packages_path(
+    tmp_path: Path, write_versions_env: Callable[..., Path], content: str, python_dir: str
+) -> None:
+    thirdparty = write_versions_env(tmp_path, content)
 
-    def test_resolves_from_versions_env(self, tmp_path) -> None:
-        """PG_DIR is resolved as a string relative to the 3rdparty directory."""
-        thirdparty = _write_versions_env(tmp_path)
-
-        assert resolve_pg_dir_str(tmp_path) == str(thirdparty / "postgresql-11.5")
-
-    def test_returns_none_when_file_missing(self, tmp_path) -> None:
-        """A missing versions.env yields None."""
-        assert resolve_pg_dir_str(tmp_path) is None
+    assert compare("eq", resolve_site_packages_dir(tmp_path), thirdparty / python_dir)
 
 
-class TestPrependThirdpartyLdLibraryPath:
-    """Tests for prepend_thirdparty_ld_library_path."""
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(None, id="no-file"),
+        pytest.param("PYTHON_VERSION=3.10.15\n", id="no-python-dir"),
+        pytest.param("PYTHON_DIR=${THIRDPARTY_HOME}/Python\n", id="no-python-version"),
+    ],
+)
+def test_resolvesitepackagesdir_valid_returns_none_when_unresolvable(
+    tmp_path: Path, write_versions_env: Callable[..., Path], content: str | None
+) -> None:
+    write_versions_env(tmp_path, content)
 
-    @pytest.fixture(autouse=True)
-    def _clean_ld_library_path(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
+    assert compare("is", resolve_site_packages_dir(tmp_path), None)
 
-    def test_prepends_resolved_dirs_to_empty_env(self, tmp_path) -> None:
-        """Resolved 3rdparty library dirs are prepended when LD_LIBRARY_PATH is unset."""
-        thirdparty = _write_versions_env(tmp_path)
-        (thirdparty / "postgresql-11.5" / "lib").mkdir(parents=True)
 
-        prepend_thirdparty_ld_library_path(tmp_path)
+def test_thirdpartyldlibrarypath_valid_keeps_existing_dirs_in_env_order(
+    tmp_path: Path, write_versions_env: Callable[..., Path]
+) -> None:
+    thirdparty = write_versions_env(tmp_path)
+    (thirdparty / "postgresql-11.5" / "lib").mkdir(parents=True)
+    (thirdparty / "openssl-3.6.2" / "lib64").mkdir(parents=True)
 
-        assert os.environ["LD_LIBRARY_PATH"] == str(thirdparty / "postgresql-11.5" / "lib")
+    expected = f"{thirdparty / 'postgresql-11.5' / 'lib'}:{thirdparty / 'openssl-3.6.2' / 'lib64'}"
+    assert compare("eq", thirdparty_ld_library_path(tmp_path), expected)
 
-    def test_prepends_without_duplicating_existing_entries(self, tmp_path) -> None:
-        """Existing LD_LIBRARY_PATH entries are kept, without duplicating already-present ones."""
-        thirdparty = _write_versions_env(tmp_path)
-        pg_lib = thirdparty / "postgresql-11.5" / "lib"
-        pg_lib.mkdir(parents=True)
-        os.environ["LD_LIBRARY_PATH"] = f"/already/there{os.pathsep}{pg_lib}"
 
-        prepend_thirdparty_ld_library_path(tmp_path)
+def test_thirdpartyldlibrarypath_valid_lists_a_shared_dir_once(
+    tmp_path: Path, write_versions_env: Callable[..., Path]
+) -> None:
+    thirdparty = write_versions_env(tmp_path, "PYTHON_DIR=${THIRDPARTY_HOME}/x\nPG_DIR=${THIRDPARTY_HOME}/x\n")
+    (thirdparty / "x" / "lib").mkdir(parents=True)
 
-        assert os.environ["LD_LIBRARY_PATH"] == f"/already/there{os.pathsep}{pg_lib}"
+    assert compare("eq", thirdparty_ld_library_path(tmp_path), str(thirdparty / "x" / "lib"))
 
-    def test_is_idempotent(self, tmp_path) -> None:
-        """Calling the function twice does not duplicate entries."""
-        thirdparty = _write_versions_env(tmp_path)
-        (thirdparty / "postgresql-11.5" / "lib").mkdir(parents=True)
 
-        prepend_thirdparty_ld_library_path(tmp_path)
-        first = os.environ["LD_LIBRARY_PATH"]
-        prepend_thirdparty_ld_library_path(tmp_path)
+@pytest.mark.parametrize("content", [None, "PYTHON_VERSION=3.10.15\n", "PG_DIR=${THIRDPARTY_HOME}/absent\n"])
+def test_thirdpartyldlibrarypath_valid_returns_none_without_library_dir(
+    tmp_path: Path, write_versions_env: Callable[..., Path], content: str | None
+) -> None:
+    write_versions_env(tmp_path, content)
 
-        assert os.environ["LD_LIBRARY_PATH"] == first
+    assert compare("is", thirdparty_ld_library_path(tmp_path), None)
 
-    def test_noop_when_no_thirdparty_path_resolved(self, tmp_path) -> None:
-        """When no library directory can be resolved, LD_LIBRARY_PATH is left untouched."""
-        prepend_thirdparty_ld_library_path(tmp_path)
 
-        assert "LD_LIBRARY_PATH" not in os.environ
+def test_resolvepgdirstr_valid_resolves_as_string(tmp_path: Path, write_versions_env: Callable[..., Path]) -> None:
+    thirdparty = write_versions_env(tmp_path)
+
+    assert compare("eq", resolve_pg_dir_str(tmp_path), str(thirdparty / "postgresql-11.5"))
+
+
+def test_resolvepgdirstr_valid_returns_none_without_versions_env(tmp_path: Path) -> None:
+    assert compare("is", resolve_pg_dir_str(tmp_path), None)
+
+
+@pytest.mark.parametrize(
+    "initial, expected",
+    [
+        pytest.param("", "{pg_lib}", id="empty"),
+        pytest.param("/already/there", "{pg_lib}:/already/there", id="prepended-to-existing"),
+        pytest.param("/already/there:{pg_lib}", "/already/there:{pg_lib}", id="already-present-untouched"),
+    ],
+)
+def test_prependthirdpartyldlibrarypath_valid_prepends_missing_dirs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    write_versions_env: Callable[..., Path],
+    initial: str,
+    expected: str,
+) -> None:
+    pg_lib = write_versions_env(tmp_path) / "postgresql-11.5" / "lib"
+    pg_lib.mkdir(parents=True)
+    monkeypatch.setenv("LD_LIBRARY_PATH", initial.format(pg_lib=pg_lib))
+
+    prepend_thirdparty_ld_library_path(tmp_path)
+
+    assert compare("eq", os.environ["LD_LIBRARY_PATH"], expected.format(pg_lib=pg_lib))
+
+
+def test_prependthirdpartyldlibrarypath_valid_is_idempotent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, write_versions_env: Callable[..., Path]
+) -> None:
+    pg_lib = write_versions_env(tmp_path) / "postgresql-11.5" / "lib"
+    pg_lib.mkdir(parents=True)
+    monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
+
+    prepend_thirdparty_ld_library_path(tmp_path)
+    prepend_thirdparty_ld_library_path(tmp_path)
+
+    assert compare("eq", os.environ["LD_LIBRARY_PATH"], str(pg_lib))
+
+
+def test_prependthirdpartyldlibrarypath_valid_leaves_env_untouched_without_thirdparty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
+
+    prepend_thirdparty_ld_library_path(tmp_path)
+
+    assert compare("not_in", "LD_LIBRARY_PATH", os.environ)

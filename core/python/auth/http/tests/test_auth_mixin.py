@@ -14,47 +14,30 @@ class _ExampleAuth(AuthMixin):
 
 
 @pytest.mark.parametrize(
-    "params, expected",
-    [
-        ({"secret": SecretStr("token"), "prefix": "Bearer"}, "Bearer token"),
-        ({"secret": SecretStr("raw-key"), "prefix": ""}, "raw-key"),
-        (
-            {"secret": SecretStr("k"), "prefix": "APIKey", "header_name": "X-Api-Key"},
-            "APIKey k",
-        ),
-    ],
+    "prefix, expected",
+    [("Bearer", "Bearer token"), ("", "token")],
+    ids=["with-prefix", "without-prefix"],
 )
-def test_headervalue_valid_formats_header(params: dict, expected: str) -> None:
-    auth = _ExampleAuth(**params)
+def test_headervalue_valid_formats_header(prefix: str, expected: str) -> None:
+    auth = _ExampleAuth(secret=SecretStr("token"), prefix=prefix)
     assert compare("eq", auth.header_value, expected)
 
 
 @pytest.mark.parametrize(
-    "params, expected_header, expected_value",
-    [
-        (
-            {"secret": SecretStr("my-token"), "prefix": "Bearer"},
-            "Authorization",
-            "Bearer my-token",
-        ),
-        (
-            {
-                "secret": SecretStr("key"),
-                "prefix": "APIKey",
-                "header_name": "X-Api-Key",
-            },
-            "X-Api-Key",
-            "APIKey key",
-        ),
-    ],
+    "header_name, expected_header",
+    [("Authorization", "Authorization"), ("X-Api-Key", "X-Api-Key")],
 )
-def test_authflow_valid_sets_request_header(
-    params: dict, expected_header: str, expected_value: str
-) -> None:
-    auth = _ExampleAuth(**params)
+def test_authflow_valid_sets_request_header(header_name: str, expected_header: str) -> None:
+    auth = _ExampleAuth(secret=SecretStr("k"), prefix="APIKey", header_name=header_name)
     request = httpx.Request("GET", "https://example.com")
     authenticated = next(auth.auth_flow(request))
-    assert compare("eq", authenticated.headers[expected_header], expected_value)
+    assert compare("eq", authenticated.headers[expected_header], "APIKey k")
+
+
+def test_authflow_valid_yields_same_request() -> None:
+    auth = _ExampleAuth(secret=SecretStr("k"), prefix="Bearer")
+    request = httpx.Request("GET", "https://example.com")
+    assert compare("is", next(auth.auth_flow(request)), request)
 
 
 def test_remotekwargs_valid_returns_empty_dict() -> None:
