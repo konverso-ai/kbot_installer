@@ -114,12 +114,20 @@ def test_is_running_valid_calls_pg_ctl_status(mock_cluster_run, internal_setting
     )
 
 
-@pytest.mark.parametrize(("returncode", "expected"), [(0, True), (1, False)])
+@pytest.mark.parametrize(("returncode", "expected"), [(0, True), (3, False), (4, False)])
 def test_is_running_valid_reflects_return_code(mock_cluster_run, internal_settings, returncode, expected) -> None:
-    """Test the server is running exactly when pg_ctl status returns 0."""
+    """Test the server is running when pg_ctl status returns 0 and stopped for 3 (stopped) or 4 (no data directory)."""
     mock_cluster_run.return_value = SimpleNamespace(returncode=returncode)
 
     assert compare("is", postgres_cluster.is_running(internal_settings), expected)
+
+
+def test_is_running_invalid_raises_on_probe_failure(mock_cluster_run, internal_settings) -> None:
+    """Test a pg_ctl failure that is not a status code raises PostgresClusterError with its stderr."""
+    mock_cluster_run.return_value = SimpleNamespace(returncode=127, stderr=b"libpq.so: not found")
+
+    with pytest.raises(postgres_cluster.PostgresClusterError, match="127.*libpq.so"):
+        postgres_cluster.is_running(internal_settings)
 
 
 @pytest.mark.parametrize(("connect_ex", "expected"), [(0, True), (111, False)])

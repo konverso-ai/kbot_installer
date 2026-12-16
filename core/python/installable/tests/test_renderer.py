@@ -22,7 +22,9 @@ SHARED_UV = "r\n├── x\n│   └── y\n└── y"
         pytest.param({"roots": ["r"], "deps": {"r": ["y", "x"]}}, False, "r\n├── x\n└── y", id="sorted-dependencies"),
         pytest.param({"products": _products("b", "a")}, False, "a\nb", id="no-root-uses-all-products"),
         pytest.param({"roots": ["r"], "deps": SHARED}, False, SHARED_UV + " (already shown)", id="already-shown"),
-        pytest.param({"roots": ["r"], "deps": SHARED}, True, SHARED_UV + " (circular)", id="verbose-circular"),
+        pytest.param({"roots": ["r"], "deps": SHARED}, True, SHARED_UV, id="verbose-expands-shared-subtree"),
+        pytest.param({"roots": ["r"], "deps": {"r": ["x"], "x": ["r"]}}, True, "r\n└── x\n    └── r (circular)", id="verbose-circular"),
+        pytest.param({"products": _products("a", "b", "s"), "roots": ["s"], "deps": {"a": ["b"], "b": ["a"]}}, False, "s\na\n└── b\n    └── a (already shown)", id="disconnected-cycle-kept"),
         pytest.param({"roots": ["r1", "r2"], "deps": {"r1": ["x"], "r2": ["x"]}}, False, "r1\n└── x\nr2\n└── x (already shown)", id="visited-kept-across-roots"),
         pytest.param({"roots": ["r1", "r2"], "deps": {"r1": ["x"], "r2": ["x"]}}, True, "r1\n└── x\nr2\n└── x", id="verbose-resets-per-root"),
         pytest.param({"roots": ["z", "a"]}, False, "a\nz", id="roots-sorted"),
@@ -37,6 +39,12 @@ def test_renderuvtreestyle_valid_forgets_previous_render(renderer, make_stub_gra
     renderer.render_uv_tree_style(graph)
 
     assert compare("eq", renderer.render_uv_tree_style(graph), "r")
+
+
+def test_renderuvtreestyle_valid_appends_labels_after_names(renderer, make_stub_graph) -> None:
+    graph = make_stub_graph(roots=["r"], deps={"r": ["x"]})
+
+    assert compare("eq", renderer.render_uv_tree_style(graph, labels={"r": "1 [a]", "x": "2 [b]"}), "r 1 [a]\n└── x 2 [b]")
 
 
 # --- render_file_tree_style ---
