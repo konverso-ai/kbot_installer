@@ -247,7 +247,7 @@ class DependencyGraph:
             List of root product names.
 
         """
-        return [name for name, deps in self.dependents.items() if not deps]
+        return [product.name for product in self.products if not self.dependents.get(product.name)]
 
     def get_dependency_levels(self) -> list[list[str]]:
         """Get products organized by dependency levels.
