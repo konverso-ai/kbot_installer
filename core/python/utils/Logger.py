@@ -1,4 +1,4 @@
-"""KBot logger."""  # noqa: N999
+"""KBot logger."""
 
 import datetime as dt
 import importlib

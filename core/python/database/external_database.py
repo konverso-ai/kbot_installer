@@ -11,6 +11,7 @@ from database.utils import (
     drop_owned_objects,
     dump_database,
     execute_sql_file,
+    indexing_data_sources,
     is_database_empty,
 )
 
@@ -64,6 +65,15 @@ class ExternalDatabase:
         """Apply any pending schema upgrades if the database is not empty."""
         if not self._check_is_empty():
             apply_missing_upgrades(self.__settings)
+
+    def indexing_data_sources(self) -> list[str]:
+        """List the kbot data sources being indexed.
+
+        Returns:
+            Their names, sorted.
+
+        """
+        return indexing_data_sources(self.__settings)
 
     def backup(self, path: Path) -> bool:
         """Dump the database into a SQL file.
