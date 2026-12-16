@@ -342,6 +342,26 @@ def is_database_empty(settings: DbSettings) -> bool:
         return row is not None and not row[0]
 
 
+def indexing_data_sources(settings: DbSettings) -> list[str]:
+    """List the kbot data sources being indexed, which stopping kbot would interrupt.
+
+    Args:
+        settings: Connection settings.
+
+    Returns:
+        The names of the data sources in the 'indexation_in_progress' state, sorted;
+        empty when the database has no 'data_sources' table.
+
+    """
+    with connect(settings) as conn, conn.cursor() as cur:
+        cur.execute("SELECT to_regclass('public.data_sources')")
+        row = cur.fetchone()
+        if row is None or row[0] is None:
+            return []
+        cur.execute("SELECT name FROM data_sources WHERE state::text = 'indexation_in_progress' ORDER BY name")
+        return [str(name) for (name,) in cur.fetchall()]
+
+
 def apply_schema(settings: DbSettings) -> None:
     """Apply every product schema file and record the target version if set.
 

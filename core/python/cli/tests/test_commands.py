@@ -10,6 +10,7 @@ import pytest
 from cli.commands import (
     _app_db_settings,
     _check_kbot_workarea,
+    _check_no_running_indexation,
     _check_upgrade_options,
     _resolve_backup_path,
     _resolve_pg_dir,
@@ -17,6 +18,7 @@ from cli.commands import (
     cli,
 )
 from database.base import DbSettings
+from database.postgres_cluster import PostgresClusterError
 from storage.base import StorageBackendEnum
 from updatable.factory import UpdatableName
 from upgradable.errors import UpgradeError
@@ -39,7 +41,7 @@ def test_cli_valid_prints_version(run_cli) -> None:
 
 
 def test_cli_valid_exposes_expected_commands() -> None:
-    expected = {"download", "list", "install", "update", "upgrade", "uninstall", "load", "learn", "set-admin-password"}
+    expected = {"download", "list", "install", "update", "upgrade", "uninstall", "load", "learn", "set-admin-password", "version"}
     assert compare("eq", set(cli.commands), expected)
 
 
@@ -1297,7 +1299,7 @@ def test_uninstall_invalid_declined_confirmation_does_not_stop_kbot(
 
 
 def test_uninstall_valid_confirmed_runs_uninstall(run_cli, mock_commands, dir_args, kbot_workarea) -> None:
-    run_cli("uninstall", *dir_args, "--all", input="y\n")
+    run_cli("uninstall", *dir_args, "--all", input="y\ny\ny\n")
     mock_commands.database.destroy.assert_called_once_with()
 
 
@@ -1529,3 +1531,47 @@ def test_upgrade_invalid_pg_major_change_without_backup_skips_database_scripts(
 ) -> None:
     run_cli(*upgrade_args, "--no-backup")
     assert compare("not_in", call(workarea_dir, "upgrade_db.sh"), pg_major_change.run_workarea_script.call_args_list)
+
+
+# ---------------------------------------------------------------- upgrade: running indexations
+
+
+def test_upgrade_invalid_indexing_data_sources_abort(run_cli, mock_commands, upgrade_args) -> None:
+    mock_commands.database.indexing_data_sources.return_value = ["wiki"]
+    assert compare("eq", run_cli(*upgrade_args).exit_code, 1)
+
+
+def test_upgrade_invalid_indexing_data_sources_are_reported(run_cli, mock_commands, upgrade_args) -> None:
+    mock_commands.database.indexing_data_sources.return_value = ["wiki"]
+    assert compare("in", "Data sources are being indexed: wiki", run_cli(*upgrade_args).output)
+
+
+def test_upgrade_invalid_indexing_data_sources_apply_nothing(run_cli, mock_commands, upgrade_args) -> None:
+    mock_commands.database.indexing_data_sources.return_value = ["wiki"]
+    run_cli(*upgrade_args)
+    mock_commands.upgradable.apply.assert_not_called()
+
+
+def test_upgrade_valid_ignore_indexations_skips_the_check(run_cli, mock_commands, upgrade_args) -> None:
+    mock_commands.database.indexing_data_sources.return_value = ["wiki"]
+    assert compare("eq", run_cli(*upgrade_args, "--ignore-indexations").exit_code, 0)
+
+
+def test_upgrade_valid_checks_indexations_after_the_confirmation(run_cli, mock_commands, upgrade_args) -> None:
+    mock_commands.database.indexing_data_sources.return_value = ["wiki"]
+    upgrade_args.remove("-y")
+    result = run_cli(*upgrade_args, input="y\ny\ny\n")
+    assert compare("in", "Continue", result.output.split("Data sources are being indexed")[0])
+
+
+# ---------------------------------------------------------------- _check_no_running_indexation
+
+
+def test_checknorunningindexation_valid_accepts_idle_database(mock_commands) -> None:
+    assert compare("is", _check_no_running_indexation(mock_commands.database), None)
+
+
+def test_checknorunningindexation_invalid_probe_failure_is_reported(mock_commands) -> None:
+    mock_commands.database.indexing_data_sources.side_effect = PostgresClusterError("pg_ctl failed")
+    with pytest.raises(click.ClickException, match="Unable to check"):
+        _check_no_running_indexation(mock_commands.database)
