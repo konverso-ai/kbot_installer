@@ -616,6 +616,30 @@ def test_kbotformatter_valid_format_record_without_package_uses_logger_name(make
     assert compare("in", " - uvicorn.error - WARNING - ", KbotFormatter().format(record))
 
 
+@pytest.mark.parametrize(
+    ("context", "expected"),
+    [
+        pytest.param(
+            {"conversation_uuid": "c0ffee00-0000-4000-8000-000000000001", "topic_id": 7},
+            " - MainThread - conversation=c0ffee00-0000-4000-8000-000000000001 topic=7 - hello",
+            id="in-a-topic",
+        ),
+        pytest.param(
+            {"conversation_uuid": "c0ffee00-0000-4000-8000-000000000001", "topic_id": None},
+            " - MainThread - conversation=c0ffee00-0000-4000-8000-000000000001 - hello",
+            id="outside-a-topic",
+        ),
+        pytest.param({"conversation_uuid": None, "topic_id": None}, " - MainThread - hello", id="outside-a-dialog"),
+        pytest.param({}, " - MainThread - hello", id="another-logger"),
+    ],
+)
+def test_kbotformatter_valid_format_tags_the_conversation(make_log_record, context: dict, expected: str) -> None:
+    record = make_log_record("/repo/dialog/Dialog.py")
+    record.__dict__.update(context)
+
+    assert compare("in", expected, KbotFormatter().format(record))
+
+
 # --- DataDogFormatter ---
 
 
