@@ -110,7 +110,7 @@ def test_status_valid_reports_untracked_like_git(versioner: DulwichVersioner, re
         porcelain.add(repo, paths=[str(read_repo_path / ".gitignore")])
     # Untracked file next to tracked ones: listed by itself.
     (read_repo_path / "sub" / "new.txt").write_text("new")
-    # Directory without tracked files: listed file by file, as git status --untracked-files=all does.
+    # Directory without tracked files: one folder entry, as git status does.
     (read_repo_path / "newdir" / "deep").mkdir(parents=True)
     (read_repo_path / "newdir" / "a.txt").write_text("a")
     (read_repo_path / "newdir" / "deep" / "b.txt").write_text("b")
@@ -121,9 +121,9 @@ def test_status_valid_reports_untracked_like_git(versioner: DulwichVersioner, re
     (read_repo_path / "logs").mkdir()
     (read_repo_path / "logs" / "run.log").write_text("log")
 
-    assert compare(
-        "eq", sorted(versioner.status(read_repo_path).untracked), ["newdir/a.txt", "newdir/deep/b.txt", "sub/new.txt"]
-    )
+    status = versioner.status(read_repo_path)
+
+    assert compare("eq", sorted(status.untracked), ["newdir/", "sub/new.txt"])
 
 
 def test_status_valid_skips_tracked_symlink_to_directory(versioner: DulwichVersioner, read_repo_path: Path) -> None:
@@ -157,7 +157,7 @@ def test_status_valid_lists_untracked_links_as_files(
     status = versioner.status(read_repo_path)
 
     # As git: a link is a file, never entered, whether its folder is empty or not
-    assert compare("eq", sorted(status.untracked), ["empty_link", "folder/a.txt", "new_link"])
+    assert compare("eq", sorted(status.untracked), ["empty_link", "folder/", "new_link"])
 
 
 @pytest.mark.parametrize(
@@ -166,13 +166,13 @@ def test_status_valid_lists_untracked_links_as_files(
         pytest.param(
             {".gitignore": "logs/*\n!logs/keep.txt\n"},
             ["logs/a.log", "logs/keep.txt"],
-            [".gitignore", "logs/keep.txt"],
+            [".gitignore", "logs/"],
             id="contents-rule-lets-a-negation-bring-a-file-back",
         ),
         pytest.param(
             {".gitignore": "logs/**\n!logs/keep.txt\n"},
             ["logs/a/b.log", "logs/keep.txt"],
-            [".gitignore", "logs/keep.txt"],
+            [".gitignore", "logs/"],
             id="double-star-contents-rule",
         ),
         pytest.param(
@@ -184,13 +184,13 @@ def test_status_valid_lists_untracked_links_as_files(
         pytest.param(
             {"logs/.gitignore": "*\n!keep\n"},
             ["logs/x", "logs/keep"],
-            ["logs/keep"],
+            ["logs/"],
             id="folder-ignoring-its-own-contents",
         ),
         pytest.param(
             {".gitignore": "*.tmp\n", "sub/.gitignore": "!keep.tmp\n"},
             ["a.tmp", "sub/a.tmp", "sub/keep.tmp"],
-            [".gitignore", "sub/.gitignore", "sub/keep.tmp"],
+            [".gitignore", "sub/"],
             id="deeper-gitignore-overrides",
         ),
         pytest.param(
@@ -213,8 +213,22 @@ def test_status_valid_applies_ignore_rules_as_git_does(
 
     status = versioner.status(read_repo_path)
 
-    # Expected lists are what git status --untracked-files=all prints for the same tree
+    # Expected lists are what git status prints for the same tree
     assert compare("eq", sorted(status.untracked), expected)
+
+
+def test_status_valid_lists_untracked_nested_clone_as_folder(versioner: DulwichVersioner, read_repo_path: Path) -> None:
+    (read_repo_path / "nested").mkdir()
+    Repo.init(str(read_repo_path / "nested")).close()
+    (read_repo_path / "sub").mkdir()
+    Repo.init(str(read_repo_path / "sub" / "nested"), mkdir=True).close()
+    with Repo(str(read_repo_path)) as repo:
+        _commit_file(repo, "sub/kept.txt")
+
+    status = versioner.status(read_repo_path)
+
+    # As git: another repository is one folder entry, whether its parent is tracked or not
+    assert compare("eq", sorted(status.untracked), ["nested/", "sub/nested/"])
 
 
 def test_status_valid_a_folder_rule_does_not_hide_a_link(versioner: DulwichVersioner, read_repo_path: Path) -> None:

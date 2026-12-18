@@ -62,7 +62,7 @@ def test_worktreeignore_valid_reads_entry_types_as_git(tmp_path: Path, path: str
 # --- _iter_untracked_files ---
 
 
-def test_iteruntrackedfiles_valid_lists_files_and_links_like_git(
+def test_iteruntrackedfiles_valid_lists_files_links_and_folders_like_git(
     mocker: MockerFixture, mock_repo, mock_ignore_manager, tmp_path: Path
 ) -> None:
     _write(
@@ -86,7 +86,7 @@ def test_iteruntrackedfiles_valid_lists_files_and_links_like_git(
 
     result = DulwichVersioner._iter_untracked_files(mock_repo)
 
-    assert compare("eq", sorted(result), ["link", "newdir/x.txt", "tracked/new.txt"])
+    assert compare("eq", sorted(result), ["link", "nested/", "newdir/", "tracked/new.txt"])
 
 
 # --- construction ---
@@ -109,11 +109,15 @@ def test_getremotekwargs_valid_without_auth_is_empty(versioner: DulwichVersioner
 
 
 def test_getremotekwargs_valid_uses_auth(mock_auth) -> None:
-    assert compare("eq", DulwichVersioner(auth=mock_auth)._get_remote_kwargs(), {"username": "user", "password": "pass"})
+    assert compare(
+        "eq", DulwichVersioner(auth=mock_auth)._get_remote_kwargs(), {"username": "user", "password": "pass"}
+    )
 
 
 def test_dulwichremotekwargs_valid_returns_auth_kwargs(mock_auth) -> None:
-    assert compare("eq", DulwichVersioner(auth=mock_auth)._dulwich_remote_kwargs(), {"username": "user", "password": "pass"})
+    assert compare(
+        "eq", DulwichVersioner(auth=mock_auth)._dulwich_remote_kwargs(), {"username": "user", "password": "pass"}
+    )
 
 
 @pytest.mark.parametrize("render", [str, repr])
@@ -400,7 +404,9 @@ def test_status_invalid_wraps_dulwich_error(
 
 
 @pytest.mark.parametrize("bare", [True, False])
-def test_isbare_valid_reports_repository_kind(versioner: DulwichVersioner, stub_repository, mock_repo, bare: bool) -> None:
+def test_isbare_valid_reports_repository_kind(
+    versioner: DulwichVersioner, stub_repository, mock_repo, bare: bool
+) -> None:
     mock_repo.bare = bare
     assert compare("eq", versioner.is_bare("/r"), bare)
 
@@ -532,9 +538,7 @@ def test_add_invalid_wraps_dulwich_error(
         versioner.add("/r")
 
 
-def test_remove_valid_removes_paths(
-    versioner: DulwichVersioner, stub_repository, mock_repo, mock_porcelain
-) -> None:
+def test_remove_valid_removes_paths(versioner: DulwichVersioner, stub_repository, mock_repo, mock_porcelain) -> None:
     versioner.remove("/r", ["a.txt"])
     mock_porcelain.remove.assert_called_once_with(mock_repo, paths=["a.txt"])
 
@@ -677,9 +681,7 @@ def test_createtag_valid_lightweight_tag(
     mock_porcelain.tag_create.assert_called_once_with(mock_repo, "v1")
 
 
-def test_createtag_valid_annotated_tag(
-    versioner: DulwichVersioner, stub_repository, mock_repo, mock_porcelain
-) -> None:
+def test_createtag_valid_annotated_tag(versioner: DulwichVersioner, stub_repository, mock_repo, mock_porcelain) -> None:
     mock_porcelain.tag_list.return_value = []
     versioner.create_tag("/r", "v1", message="release")
     mock_porcelain.tag_create.assert_called_once_with(
@@ -720,9 +722,7 @@ def test_fetchorigin_valid_fetches_without_thin_packs(
     )
 
 
-def test_fetchorigin_invalid_missing_origin_raises(
-    versioner: DulwichVersioner, mock_repo, mock_porcelain
-) -> None:
+def test_fetchorigin_invalid_missing_origin_raises(versioner: DulwichVersioner, mock_repo, mock_porcelain) -> None:
     mock_porcelain.fetch.side_effect = KeyError(b"origin")
     with pytest.raises(RemoteNotFoundError):
         versioner._fetch_origin(mock_repo)
@@ -770,17 +770,13 @@ def test_pull_valid_merges_the_remote_branch(
     mock_porcelain.merge.assert_called_once_with(pullable, "origin/main")
 
 
-def test_pull_invalid_missing_remote_branch_raises(
-    versioner: DulwichVersioner, stub_repository, pullable
-) -> None:
+def test_pull_invalid_missing_remote_branch_raises(versioner: DulwichVersioner, stub_repository, pullable) -> None:
     pullable.get_refs.return_value = {}
     with pytest.raises(BranchNotFoundError):
         versioner.pull("/r", "main")
 
 
-def test_pull_invalid_conflicts_raise(
-    versioner: DulwichVersioner, stub_repository, pullable, mock_porcelain
-) -> None:
+def test_pull_invalid_conflicts_raise(versioner: DulwichVersioner, stub_repository, pullable, mock_porcelain) -> None:
     mock_porcelain.merge.return_value = (None, [b"a.txt"])
     with pytest.raises(MergeConflictError):
         versioner.pull("/r", "main")
@@ -991,7 +987,9 @@ def test_pushbranches_invalid_keeps_versioner_error(versioner: DulwichVersioner,
         versioner.push_branches("/r", ["a"])
 
 
-def test_push_invalid_keeps_versioner_error_of_the_repository(versioner: DulwichVersioner, mocker: MockerFixture) -> None:
+def test_push_invalid_keeps_versioner_error_of_the_repository(
+    versioner: DulwichVersioner, mocker: MockerFixture
+) -> None:
     mocker.patch.object(DulwichVersioner, "_get_repository", side_effect=NoSuchRepositoryPathError("x"))
     with pytest.raises(NoSuchRepositoryPathError):
         versioner.push("/r", "main")
@@ -1052,9 +1050,7 @@ def test_clone_invalid_wraps_clone_failures(
         versioner.clone("url", tmp_path / "c")
 
 
-def test_clone_invalid_keeps_versioner_error(
-    versioner: DulwichVersioner, stub_clean_target, tmp_path: Path
-) -> None:
+def test_clone_invalid_keeps_versioner_error(versioner: DulwichVersioner, stub_clean_target, tmp_path: Path) -> None:
     stub_clean_target.side_effect = VersionerError("still exists")
     with pytest.raises(VersionerError, match="still exists"):
         versioner.clone("url", tmp_path / "c")
@@ -1063,9 +1059,7 @@ def test_clone_invalid_keeps_versioner_error(
 # --- list_remote_branches / remote_exists ---
 
 
-def test_listremotebranches_valid_returns_sorted_branch_names(
-    mock_auth, mock_porcelain
-) -> None:
+def test_listremotebranches_valid_returns_sorted_branch_names(mock_auth, mock_porcelain) -> None:
     mock_porcelain.ls_remote.return_value.refs = {b"refs/heads/b": b"1", b"refs/heads/a": b"2", b"refs/tags/t": b"3"}
     assert compare("eq", DulwichVersioner(auth=mock_auth).list_remote_branches("url"), ["a", "b"])
 

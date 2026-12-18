@@ -9,13 +9,14 @@ from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from io import BytesIO
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from dulwich import porcelain
 from dulwich.diff_tree import CHANGE_ADD, CHANGE_DELETE, CHANGE_MODIFY, tree_changes
 from dulwich.errors import CommitError, GitProtocolError, HangupException, NotGitRepository
 from dulwich.graph import find_merge_base
 from dulwich.ignore import IgnoreFilterManager
+from dulwich.index import Index
 from dulwich.object_store import tree_lookup_path
 from dulwich.objects import ObjectID, Tag
 from dulwich.objectspec import parse_commit
@@ -56,6 +57,15 @@ _DULWICH_ERRORS = (
     CommitError,
     DulwichPorcelainError,
 )
+
+
+class _UntrackedScan(NamedTuple):
+    """What the walk for untracked paths reads: the working tree, the index, the ignore rules, the tracked folders."""
+
+    root: str
+    index: Index
+    ignore: "_WorkTreeIgnore"
+    tracked_dirs: set[str]
 
 
 class _WorkTreeIgnore(IgnoreFilterManager):
@@ -195,45 +205,75 @@ class DulwichVersioner(StrReprMixin):
 
     @staticmethod
     def _iter_untracked_files(repo: Repo) -> Iterator[str]:
-        """Yield the untracked files one by one, as ``git status --untracked-files=all`` lists them.
+        """Yield the untracked paths one by one, as ``git status`` (``--untracked-files=normal``) lists them.
+
+        A folder with no tracked file is yielded as one ``folder/`` entry, not file by file, provided it holds
+        something untracked and not ignored; so is another repository found in the working tree (a nested clone)
+        that is not a submodule of the index. A tracked folder is entered, and its untracked files listed.
 
         Git stores a symbolic link as a file, whatever it points to, and never enters it. Dulwich's own walk
         takes a link to a folder for a folder: it lists a tracked link as an untracked ``link/`` folder, and
-        drops an untracked link to an empty folder, or to any folder in its "all" mode. Another repository
-        found in the working tree (a submodule, a nested clone) is left out, as Dulwich does.
+        drops an untracked link to an empty folder. A link is listed as a file, in a folder or not.
 
         A folder is skipped only when a rule excludes the folder itself, as git does: ``logs/`` does, while
         ``logs/*`` only excludes what the folder holds and lets ``!logs/keep.txt`` bring a file back. The walk
-        is lazy, so a caller that only needs to know whether there is an untracked file stops at the first one.
+        is lazy, so a caller that only needs to know whether there is an untracked path stops at the first one.
 
         Args:
             repo: Open repository.
 
         Yields:
-            The repository-relative path of each untracked file or link.
+            The repository-relative path of each untracked file, link or folder (with a trailing slash).
 
         """
         index = repo.open_index()
-        ignore = _WorkTreeIgnore.from_repo(repo)
-        for dirpath, dirnames, filenames in os.walk(repo.path):
-            relative = Path(dirpath).relative_to(repo.path).as_posix()
+        tracked_dirs = {
+            f"{parent}/"
+            for key in index
+            for parent in {p.as_posix() for p in Path(os.fsdecode(key)).parents if p != Path()}
+        }
+        scan = _UntrackedScan(repo.path, index, _WorkTreeIgnore.from_repo(repo), tracked_dirs)
+        yield from DulwichVersioner._walk_untracked(scan, repo.path)
+
+    @staticmethod
+    def _split_dirs(
+        scan: _UntrackedScan, dirpath: str, prefix: str, dirnames: list[str]
+    ) -> tuple[list[str], list[str], list[str]]:
+        """Sort the subfolders of a walked folder into links (files for git), folders to enter, and folder entries."""
+        links, walked, collapsed = [], [], []
+        for name in dirnames:
+            if not prefix and name == ".git":
+                continue
+            path = f"{prefix}{name}/"
+            if (Path(dirpath) / name).is_symlink():
+                links.append(name)
+            elif scan.ignore.may_prune_directory(path):
+                continue
+            elif path in scan.tracked_dirs:
+                walked.append(name)
+            elif next(DulwichVersioner._walk_untracked(scan, str(Path(dirpath) / name)), None) is not None:
+                collapsed.append(path)
+        return links, walked, collapsed
+
+    @staticmethod
+    def _walk_untracked(scan: _UntrackedScan, top: str) -> Iterator[str]:
+        """Yield the untracked paths under ``top``, a folder of the working tree."""
+        for dirpath, dirnames, filenames in os.walk(top):
+            relative = Path(dirpath).relative_to(scan.root).as_posix()
             prefix = "" if relative == "." else f"{relative}/"
             if prefix and (".git" in dirnames or ".git" in filenames):
                 dirnames.clear()
+                if os.fsencode(prefix.removesuffix("/")) not in scan.index:
+                    yield prefix
                 continue
             entries = [name for name in filenames if prefix or name != ".git"]
-            walked = []
-            for name in dirnames:
-                if not prefix and name == ".git":
-                    continue
-                if (Path(dirpath) / name).is_symlink():
-                    entries.append(name)
-                elif not ignore.may_prune_directory(f"{prefix}{name}/"):
-                    walked.append(name)
+            links, walked, collapsed = DulwichVersioner._split_dirs(scan, dirpath, prefix, dirnames)
+            entries += links
+            yield from collapsed
             dirnames[:] = walked
             for name in entries:
                 path = prefix + name
-                if os.fsencode(path) not in index and ignore.is_ignored(path) is not True:
+                if os.fsencode(path) not in scan.index and scan.ignore.is_ignored(path) is not True:
                     yield path
 
     @staticmethod
